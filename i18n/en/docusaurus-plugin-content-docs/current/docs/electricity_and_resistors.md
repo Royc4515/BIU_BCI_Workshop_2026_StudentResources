@@ -2,7 +2,7 @@
 sidebar_position: 1
 sidebar_label: "Basic Electricity & Resistor Color Code"
 slug: /cheatsheet/electricity-and-resistors
-unlisted: true
+draft: false
 ---
 
 # Cheatsheet: Basic Electricity & 5-Band Resistors

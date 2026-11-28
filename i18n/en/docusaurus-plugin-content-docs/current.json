@@ -7,10 +7,6 @@
     "message": "Further Reading",
     "description": "The label for category 'קריאה נוספת' in sidebar 'workshopSidebar'"
   },
-  "sidebar.workshopSidebar.category.דף נוסחאות ועזר (Cheatsheet)": {
-    "message": "Cheatsheet",
-    "description": "The label for category 'דף נוסחאות ועזר (Cheatsheet)' in sidebar 'workshopSidebar'"
-  },
   "sidebar.workshopSidebar.category.יום 1": {
     "message": "Day 1",
     "description": "The label for category 'יום 1' in sidebar 'workshopSidebar'"
