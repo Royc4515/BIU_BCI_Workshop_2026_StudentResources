@@ -3,7 +3,8 @@ import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 
 // Paste your deployed Google Apps Script Web App (/exec) URL below once to
 // auto-connect every student without needing ?endpoint= or manual setup.
-const DEFAULT_TUTOR_ENDPOINT = '';
+const DEFAULT_TUTOR_ENDPOINT =
+  'https://script.google.com/macros/s/AKfycbzEvQKOporVzIPx8LAk2B0DvMTJFJaySSeWOkJfeu8fCIsjUPe0WUixI3tfuO64oktS/exec';
 const STORAGE_KEY = 'bci_day1_tutor_endpoint_v1';
 
 type UiLang = 'he' | 'en';
