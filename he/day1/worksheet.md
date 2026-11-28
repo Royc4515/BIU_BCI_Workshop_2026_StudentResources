@@ -1,7 +1,7 @@
 ---
 sidebar_label: "דף עבודה — ניסוי עצירת הזווית"
 sidebar_position: 1
-draft: true
+unlisted: true
 slug: /day1/worksheet
 ---
 

@@ -1,7 +1,7 @@
 ---
 sidebar_label: "מנחה AI למעבדה"
 sidebar_position: 2
-draft: true
+unlisted: true
 slug: /day1/ai-tutor
 ---
 

@@ -1,7 +1,7 @@
 ---
 sidebar_label: "Classwork — Angle-Stopping Experiment"
 sidebar_position: 1
-draft: true
+unlisted: true
 slug: /day1/worksheet
 ---
 

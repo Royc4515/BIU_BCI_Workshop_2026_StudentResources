@@ -1,7 +1,7 @@
 ---
 sidebar_label: "AI Lab Tutor"
 sidebar_position: 2
-draft: true
+unlisted: true
 slug: /day1/ai-tutor
 ---
 
