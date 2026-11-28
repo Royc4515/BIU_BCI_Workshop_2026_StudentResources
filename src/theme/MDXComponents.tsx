@@ -1,6 +1,7 @@
 import React from 'react';
 import MDXComponents from '@theme-original/MDXComponents';
 import HubDownloadCard from '@site/src/components/HubDownloadCard';
+import TutorChat from '@site/src/components/TutorChat';
 import ResistorInterpreter, {
   ResistorLegendTable,
   ResistorWorkedExample,
@@ -8,6 +9,7 @@ import ResistorInterpreter, {
 
 const MARKER_COMPONENTS: Array<{ marker: string; Component: React.ComponentType }> = [
   { marker: '#hub-download-card', Component: HubDownloadCard },
+  { marker: '#tutor-chat', Component: TutorChat },
   { marker: '#resistor-legend', Component: ResistorLegendTable },
   { marker: '#resistor-example', Component: ResistorWorkedExample },
   { marker: '#resistor-interpreter', Component: ResistorInterpreter },
@@ -38,6 +40,7 @@ function findMarkerComponent(node: React.ReactNode): React.ComponentType | null 
 export default {
   ...MDXComponents,
   HubDownloadCard,
+  TutorChat,
   ResistorInterpreter,
   ResistorLegendTable,
   ResistorWorkedExample,
