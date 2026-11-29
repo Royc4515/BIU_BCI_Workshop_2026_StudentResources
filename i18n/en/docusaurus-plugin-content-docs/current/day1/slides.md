@@ -5,7 +5,7 @@ sidebar_position: 1
 
 # Day 1 Slides — View & Download
 
-- **[📥 Download Day 1 Slides (PDF)](/BIU_BCI_Workshop_2026_StudentResources/slides/day1_slides.pdf)**
+- **[📥 Download Day 1 Slides (PDF)](pathname:///BIU_BCI_Workshop_2026_StudentResources/slides/day1_slides.pdf)**
 
 <iframe
   src="/BIU_BCI_Workshop_2026_StudentResources/slides/day1_slides.pdf"

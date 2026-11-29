@@ -5,7 +5,7 @@ sidebar_position: 1
 
 # מצגת יום 1 — שקפים להורדה וצפייה
 
-- **[📥 הורדת מצגת יום 1 (PDF)](/BIU_BCI_Workshop_2026_StudentResources/slides/day1_slides.pdf)**
+- **[📥 הורדת מצגת יום 1 (PDF)](pathname:///BIU_BCI_Workshop_2026_StudentResources/slides/day1_slides.pdf)**
 
 <iframe
   src="/BIU_BCI_Workshop_2026_StudentResources/slides/day1_slides.pdf"
