@@ -60,3 +60,12 @@ draft: false
 3. **קבצי התרגול של הסדנה**:
   - הורידו ישירות כ-ZIP ממאגר GitHub: **[הורדת כל קבצי הסדנה (ZIP)](https://github.com/urikorisky/BIU_BCI_Workshop_2026_StudentResources/archive/refs/heads/main.zip)**
 
+---
+
+## ☁️ הרצת מחברות Python בענן (ללא הורדה — לניתוח נתונים)
+
+לניתוח אותות וקבצים מוקלטים (`.xdf` / `.csv`) ללא התקנה מקומית, ניתן לפתוח את מחברות הסדנה ישירות בדפדפן *(שימו לב: חיבור USB ל-Arduino והזרמות LSL/חומרה בזמן אמת עדיין דורשים Python מקומי)*:
+
+- **[פתיחת מחברת ההתחלה ב-Google Colab](https://colab.research.google.com/github/urikorisky/BIU_BCI_Workshop_2026_StudentResources/blob/main/Notebooks/00_Workshop_Cloud_Quickstart.ipynb)**
+- **[פתיחת JupyterLab בענן דרך Binder](https://mybinder.org/v2/gh/urikorisky/BIU_BCI_Workshop_2026_StudentResources/HEAD?urlpath=lab)**
+

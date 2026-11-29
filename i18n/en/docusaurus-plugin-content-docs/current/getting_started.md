@@ -57,3 +57,12 @@ If your machine cannot run the Hub for any reason, you can install the 3 core Da
    - [Windows CH340 Driver](https://www.wch-ic.com/downloads/CH341SER_EXE.html) | [macOS CH340 Driver](https://www.wch-ic.com/downloads/CH34XSER_MAC_ZIP.html)
 3. **Workshop Code & Exercises**:
    - Download directly as a ZIP from GitHub: **[Download All Workshop Files (ZIP)](https://github.com/urikorisky/BIU_BCI_Workshop_2026_StudentResources/archive/refs/heads/main.zip)**
+
+---
+
+## ☁️ Running Notebooks in the Cloud (Zero Local Download — Offline Analysis)
+
+For signal processing and analyzing recorded `.xdf` / `.csv` datasets without downloading anything locally, open the notebooks directly in your browser *(note: live Arduino USB ports and local LSL/hardware streams still require local Python)*:
+
+- **[Open Quickstart Notebook in Google Colab](https://colab.research.google.com/github/urikorisky/BIU_BCI_Workshop_2026_StudentResources/blob/main/Notebooks/00_Workshop_Cloud_Quickstart.ipynb)**
+- **[Launch Cloud JupyterLab via Binder](https://mybinder.org/v2/gh/urikorisky/BIU_BCI_Workshop_2026_StudentResources/HEAD?urlpath=lab)**
