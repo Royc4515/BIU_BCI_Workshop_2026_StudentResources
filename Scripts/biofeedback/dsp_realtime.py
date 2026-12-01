@@ -392,6 +392,23 @@ class RollingEventWindow:
         denom_s = min(self.window_s, max(float(elapsed_s), 5.0))
         return float(len(self._items) * (60.0 / denom_s))
 
+    def rolling_mean_amplitude(self, t_now: float) -> float:
+        self.prune(t_now)
+        if not self._items:
+            return 0.0
+        return float(np.mean([it[1] for it in self._items]))
+
+    def rolling_mean_ibi_s(self, t_now: float) -> float:
+        self.prune(t_now)
+        if len(self._items) < 2:
+            return 0.0
+        times = np.array([it[0] for it in self._items], dtype=float)
+        rr = np.diff(times)
+        valid = rr[(rr >= 0.28) & (rr <= 2.2)]
+        if len(valid) == 0:
+            return 0.0
+        return float(np.median(valid))
+
 
 class RollingAmplitudeWindow:
     """Rolling amplitude window independent of the display buffer."""

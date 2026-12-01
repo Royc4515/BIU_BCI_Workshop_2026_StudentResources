@@ -13,7 +13,13 @@ from typing import Any, Callable
 
 from .lsl_io import LSLInputSource
 
-_STUDIO_OUTPUT_NAMES = {"BiofeedbackFeatures", "BiofeedbackEvents", "BiofeedbackFiltered"}
+_STUDIO_OUTPUT_NAMES = {
+    "BiofeedbackFeatures",
+    "BiofeedbackEvents",
+    "BiofeedbackFiltered",
+    "BiofeedbackControl",
+    "BiofeedbackStimulus",
+}
 
 
 @dataclass

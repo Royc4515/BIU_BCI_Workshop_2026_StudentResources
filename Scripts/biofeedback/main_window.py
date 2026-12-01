@@ -41,6 +41,7 @@ from .dsp_realtime import default_realtime_filter_params
 from .engine import BiofeedbackEngine
 from .lsl_io import LSLInputSource, SyntheticBioSource, discover_lsl_streams
 from .models import (
+    CONTROL_SOURCE_FEATURES,
     REALTIME_FILTER_DISPLAY_NAMES,
     REALTIME_FILTER_TYPES,
     CausalFilterSpec,
@@ -51,6 +52,56 @@ from .models import (
 
 # Disable costly software antialiasing for smooth real-time streaming plots.
 pg.setConfigOptions(antialias=False)
+
+
+class _LiveViewBox(pg.ViewBox):
+    """ViewBox distinguishing X zoom (keeps live follow) from X pan (pauses) and Y scale edits."""
+
+    x_zoomed = pyqtSignal(float)
+    x_panned = pyqtSignal()
+    y_manual_changed = pyqtSignal(float, float)
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._programmatic = False
+
+    def wheelEvent(self, ev: Any, axis: int | None = None) -> None:
+        super().wheelEvent(ev, axis)
+        if self._programmatic:
+            return
+        vr = self.viewRange()
+        if axis in (None, 0):
+            span = max(0.5, float(vr[0][1] - vr[0][0]))
+            self.x_zoomed.emit(span)
+        if axis in (None, 1):
+            self.y_manual_changed.emit(float(vr[1][0]), float(vr[1][1]))
+
+    def mouseDragEvent(self, ev: Any, axis: int | None = None) -> None:
+        before = self.viewRange()
+        super().mouseDragEvent(ev, axis)
+        if self._programmatic:
+            return
+        after = self.viewRange()
+        btn = ev.button()
+        if btn == Qt.MouseButton.LeftButton:
+            x_moved = (
+                abs(float(after[0][0]) - float(before[0][0])) > 1e-9
+                or abs(float(after[0][1]) - float(before[0][1])) > 1e-9
+            )
+            y_moved = (
+                abs(float(after[1][0]) - float(before[1][0])) > 1e-9
+                or abs(float(after[1][1]) - float(before[1][1])) > 1e-9
+            )
+            if axis in (None, 0) and x_moved:
+                self.x_panned.emit()
+            if axis in (None, 1) and y_moved:
+                self.y_manual_changed.emit(float(after[1][0]), float(after[1][1]))
+        elif btn == Qt.MouseButton.RightButton:
+            if axis in (None, 0):
+                span = max(0.5, float(after[0][1] - after[0][0]))
+                self.x_zoomed.emit(span)
+            if axis in (None, 1):
+                self.y_manual_changed.emit(float(after[1][0]), float(after[1][1]))
 
 
 class RealtimeFilterCard(QFrame):
@@ -232,6 +283,9 @@ class BiofeedbackWindow(QMainWindow):
         self._rec_dir: Path | None = None
         self._rec_stats: dict[str, Any] = {}
         self._rec_reader_thread: threading.Thread | None = None
+        self._follow_live_x: bool = True
+        self._view_span_x: float = float(self.cfg.display_window_s)
+        self._ctrl_weight_spins: dict[str, QDoubleSpinBox] = {}
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._on_ui_tick)
@@ -240,6 +294,7 @@ class BiofeedbackWindow(QMainWindow):
         self._apply_theme_styles()
         self._refresh_streams(initial=True)
         self._update_template_plot()
+        self._sync_control_ui_from_cfg()
         self._rebuild_filter_cards()
         self._on_adv_target_changed()
         self._on_vis_toggled()
@@ -351,6 +406,11 @@ class BiofeedbackWindow(QMainWindow):
         self.cb_advanced.toggled.connect(self._on_advanced_toggled)
         row2.addWidget(self.cb_advanced)
 
+        self.home_btn = QPushButton("Return to Home")
+        self.home_btn.setToolTip("Resume following live time and reset ECG & EDA Y-axes to Adaptive.")
+        self.home_btn.clicked.connect(self.return_to_home)
+        row2.addWidget(self.home_btn)
+
         row2.addStretch(1)
         top_lay.addLayout(row2)
         root.addWidget(self._top_bar)
@@ -359,7 +419,7 @@ class BiofeedbackWindow(QMainWindow):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         root.addWidget(splitter, 1)
 
-        # Left Pane: Stacked ECG & EDA Real-Time Multi-Res Plots + Paused Placeholder
+        # Left Pane: Stacked ECG & EDA Real-Time Multi-Res Plots + Y-Scale Strips
         self.left_w = QWidget()
         left_lay = QVBoxLayout(self.left_w)
         left_lay.setContentsMargins(0, 0, 0, 0)
@@ -373,7 +433,16 @@ class BiofeedbackWindow(QMainWindow):
         self.signals_paused_lbl.setVisible(False)
         left_lay.addWidget(self.signals_paused_lbl, 1)
 
-        self.ecg_plot = pg.PlotWidget(background="w")
+        self.ecg_ctrl_bar, self.ecg_ymode_combo, self.ecg_ymin_spin, self.ecg_ymax_spin = (
+            self._build_yscale_strip("ECG Y-Scale:", "ecg", -2.0, 2.0)
+        )
+        left_lay.addWidget(self.ecg_ctrl_bar)
+
+        self.ecg_vb = _LiveViewBox()
+        self.ecg_vb.x_zoomed.connect(self._on_x_zoomed)
+        self.ecg_vb.x_panned.connect(self._on_x_panned)
+        self.ecg_vb.y_manual_changed.connect(lambda lo, hi: self._on_y_manual_changed("ecg", lo, hi))
+        self.ecg_plot = pg.PlotWidget(background="w", viewBox=self.ecg_vb)
         self.ecg_plot.setTitle("ECG — Causal Filtered (Multi-Resolution Window)", color="#1f2937")
         self.ecg_plot.showGrid(x=True, y=True, alpha=0.2)
         self.ecg_plot.setLabel("left", "ECG (filtered)")
@@ -385,7 +454,16 @@ class BiofeedbackWindow(QMainWindow):
         self.ecg_plot.addItem(self.ecg_scatter)
         left_lay.addWidget(self.ecg_plot, 1)
 
-        self.eda_plot = pg.PlotWidget(background="w")
+        self.eda_ctrl_bar, self.eda_ymode_combo, self.eda_ymin_spin, self.eda_ymax_spin = (
+            self._build_yscale_strip("EDA Y-Scale:", "eda", 0.0, 25.0)
+        )
+        left_lay.addWidget(self.eda_ctrl_bar)
+
+        self.eda_vb = _LiveViewBox()
+        self.eda_vb.x_zoomed.connect(self._on_x_zoomed)
+        self.eda_vb.x_panned.connect(self._on_x_panned)
+        self.eda_vb.y_manual_changed.connect(lambda lo, hi: self._on_y_manual_changed("eda", lo, hi))
+        self.eda_plot = pg.PlotWidget(background="w", viewBox=self.eda_vb)
         self.eda_plot.setTitle("EDA — Causal Filtered + Tonic Baseline (Multi-Resolution Window)", color="#1f2937")
         self.eda_plot.showGrid(x=True, y=True, alpha=0.2)
         self.eda_plot.setLabel("left", f"EDA ({self.cfg.eda_unit})")
@@ -434,6 +512,70 @@ class BiofeedbackWindow(QMainWindow):
         kpi_grid.addWidget(self.lbl_scr_rate, 3, 1)
         kpi_grid.addWidget(self.lbl_last_ev, 4, 0, 1, 2)
         right_lay.addWidget(self.kpi_box)
+
+        # Normalized Biofeedback Control Output [0-1]
+        self.ctrl_box = QGroupBox("Biofeedback Control Output [0–1]")
+        ctrl_lay = QVBoxLayout(self.ctrl_box)
+        ctrl_lay.setSpacing(6)
+
+        val_row = QHBoxLayout()
+        self.ctrl_bar = QProgressBar()
+        self.ctrl_bar.setRange(0, 1000)
+        self.ctrl_bar.setValue(0)
+        self.ctrl_bar.setTextVisible(False)
+        self.ctrl_bar.setFixedHeight(14)
+        self.lbl_ctrl_val = self._kpi_label("0.00")
+        val_row.addWidget(self.ctrl_bar, 1)
+        val_row.addWidget(self.lbl_ctrl_val)
+        ctrl_lay.addLayout(val_row)
+
+        ctrl_form = QFormLayout()
+        ctrl_form.setSpacing(5)
+        self.ctrl_source_combo = QComboBox()
+        for key, label in CONTROL_SOURCE_FEATURES:
+            self.ctrl_source_combo.addItem(label, key)
+        self.ctrl_source_combo.addItem("Weighted Combination", "__weighted__")
+        self.ctrl_source_combo.currentIndexChanged.connect(self._on_control_cfg_changed)
+        ctrl_form.addRow("Source:", self.ctrl_source_combo)
+
+        self.ctrl_weights_widget = QWidget()
+        w_grid = QGridLayout(self.ctrl_weights_widget)
+        w_grid.setContentsMargins(0, 0, 0, 0)
+        w_grid.setSpacing(4)
+        for idx, (fkey, flabel) in enumerate(CONTROL_SOURCE_FEATURES[:6]):
+            sp = self._dspin(self.cfg.control.weights.get(fkey, 0.0), -10.0, 10.0, 0.1, 2)
+            sp.valueChanged.connect(self._on_control_cfg_changed)
+            self._ctrl_weight_spins[fkey] = sp
+            w_grid.addWidget(QLabel(flabel + ":"), idx, 0)
+            w_grid.addWidget(sp, idx, 1)
+        self.ctrl_weights_widget.setVisible(False)
+        ctrl_form.addRow(self.ctrl_weights_widget)
+
+        self.ctrl_norm_combo = QComboBox()
+        self.ctrl_norm_combo.addItem("Manual Range", "manual")
+        self.ctrl_norm_combo.addItem("From Calibration (mean ± 2 SD)", "calibration")
+        self.ctrl_norm_combo.currentIndexChanged.connect(self._on_control_cfg_changed)
+        ctrl_form.addRow("Normalize:", self.ctrl_norm_combo)
+
+        self.ctrl_min_spin = self._dspin(self.cfg.control.manual_min, -1e6, 1e6, 1.0, 3)
+        self.ctrl_min_spin.valueChanged.connect(self._on_control_cfg_changed)
+        ctrl_form.addRow("Range Min:", self.ctrl_min_spin)
+
+        self.ctrl_max_spin = self._dspin(self.cfg.control.manual_max, -1e6, 1e6, 1.0, 3)
+        self.ctrl_max_spin.valueChanged.connect(self._on_control_cfg_changed)
+        ctrl_form.addRow("Range Max:", self.ctrl_max_spin)
+
+        self.cb_ctrl_invert = QCheckBox("Invert (1 - value)")
+        self.cb_ctrl_invert.setChecked(self.cfg.control.invert)
+        self.cb_ctrl_invert.toggled.connect(self._on_control_cfg_changed)
+        ctrl_form.addRow(self.cb_ctrl_invert)
+
+        self.spin_ctrl_smooth = self._dspin(self.cfg.control.smoothing, 0.0, 0.95, 0.05, 2)
+        self.spin_ctrl_smooth.valueChanged.connect(self._on_control_cfg_changed)
+        ctrl_form.addRow("Smoothing (EMA):", self.spin_ctrl_smooth)
+
+        ctrl_lay.addLayout(ctrl_form)
+        right_lay.addWidget(self.ctrl_box)
 
         # Learned Templates Preview (always visible on control panel)
         self.tmpl_box = QGroupBox("Calibrated Templates (Prior-Blended)")
@@ -618,6 +760,7 @@ class BiofeedbackWindow(QMainWindow):
         self.lbl_tonic.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {c_tonic};")
         self.lbl_phasic.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {c_phasic};")
         self.lbl_scr_rate.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {c_scr};")
+        self.lbl_ctrl_val.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {c_tonic};")
 
         for card in self._filter_cards.values():
             card.apply_theme(dark)
@@ -641,6 +784,169 @@ class BiofeedbackWindow(QMainWindow):
         s.setDecimals(dec)
         s.setValue(float(val))
         return s
+
+    def _build_yscale_strip(
+        self, title: str, target: str, default_min: float, default_max: float
+    ) -> tuple[QWidget, QComboBox, QDoubleSpinBox, QDoubleSpinBox]:
+        bar = QWidget()
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(2, 0, 2, 0)
+        lay.setSpacing(6)
+        lay.addWidget(QLabel(title))
+
+        mode_cb = QComboBox()
+        mode_cb.addItem("Adaptive Y", "adaptive")
+        mode_cb.addItem("Fixed Y", "fixed")
+        mode_cb.currentIndexChanged.connect(lambda: self._on_ymode_changed(target))
+        lay.addWidget(mode_cb)
+
+        lay.addWidget(QLabel("Min:"))
+        ymin_sp = self._dspin(default_min, -1e9, 1e9, 0.5, 3)
+        ymin_sp.setMaximumWidth(90)
+        ymin_sp.setEnabled(False)
+        ymin_sp.valueChanged.connect(lambda: self._on_yspin_changed(target))
+        lay.addWidget(ymin_sp)
+
+        lay.addWidget(QLabel("Max:"))
+        ymax_sp = self._dspin(default_max, -1e9, 1e9, 0.5, 3)
+        ymax_sp.setMaximumWidth(90)
+        ymax_sp.setEnabled(False)
+        ymax_sp.valueChanged.connect(lambda: self._on_yspin_changed(target))
+        lay.addWidget(ymax_sp)
+
+        lay.addStretch(1)
+        return bar, mode_cb, ymin_sp, ymax_sp
+
+    def _plot_parts(
+        self, target: str
+    ) -> tuple[pg.PlotWidget, _LiveViewBox, QComboBox, QDoubleSpinBox, QDoubleSpinBox]:
+        if target == "eda":
+            return (
+                self.eda_plot,
+                self.eda_vb,
+                self.eda_ymode_combo,
+                self.eda_ymin_spin,
+                self.eda_ymax_spin,
+            )
+        return (
+            self.ecg_plot,
+            self.ecg_vb,
+            self.ecg_ymode_combo,
+            self.ecg_ymin_spin,
+            self.ecg_ymax_spin,
+        )
+
+    def _on_ymode_changed(self, target: str) -> None:
+        plot, vb, mode_cb, ymin_sp, ymax_sp = self._plot_parts(target)
+        is_fixed = mode_cb.currentData() == "fixed"
+        ymin_sp.setEnabled(is_fixed)
+        ymax_sp.setEnabled(is_fixed)
+        vb._programmatic = True
+        try:
+            if is_fixed:
+                yr = vb.viewRange()[1]
+                lo, hi = float(yr[0]), float(yr[1])
+                if hi <= lo:
+                    lo, hi = -1.0, 1.0
+                ymin_sp.blockSignals(True)
+                ymax_sp.blockSignals(True)
+                ymin_sp.setValue(lo)
+                ymax_sp.setValue(hi)
+                ymin_sp.blockSignals(False)
+                ymax_sp.blockSignals(False)
+                plot.enableAutoRange(axis="y", enable=False)
+                plot.setYRange(lo, hi, padding=0.0)
+            else:
+                plot.enableAutoRange(axis="y", enable=True)
+        finally:
+            vb._programmatic = False
+
+    def _on_yspin_changed(self, target: str) -> None:
+        plot, vb, mode_cb, ymin_sp, ymax_sp = self._plot_parts(target)
+        if mode_cb.currentData() != "fixed":
+            return
+        lo = float(ymin_sp.value())
+        hi = float(ymax_sp.value())
+        if hi <= lo:
+            hi = lo + 1e-3
+        vb._programmatic = True
+        try:
+            plot.enableAutoRange(axis="y", enable=False)
+            plot.setYRange(lo, hi, padding=0.0)
+        finally:
+            vb._programmatic = False
+
+    def _on_x_zoomed(self, span_s: float) -> None:
+        self._view_span_x = max(0.5, min(600.0, float(span_s)))
+        if self._follow_live_x:
+            t_latest = self._engine.get_feature_render_data()[2]
+            if t_latest > 0:
+                self._apply_live_x_range(t_latest)
+        self._update_status_text(self._engine.get_feature_render_data()[2])
+
+    def _on_x_panned(self) -> None:
+        self._follow_live_x = False
+        self._update_status_text(self._engine.get_feature_render_data()[2])
+
+    def _on_y_manual_changed(self, target: str, y0: float, y1: float) -> None:
+        plot, vb, mode_cb, ymin_sp, ymax_sp = self._plot_parts(target)
+        lo, hi = (float(y0), float(y1)) if y1 > y0 else (float(y0), float(y0) + 1e-3)
+        mode_cb.blockSignals(True)
+        ymin_sp.blockSignals(True)
+        ymax_sp.blockSignals(True)
+        try:
+            fixed_idx = mode_cb.findData("fixed")
+            if fixed_idx >= 0:
+                mode_cb.setCurrentIndex(fixed_idx)
+            ymin_sp.setEnabled(True)
+            ymax_sp.setEnabled(True)
+            ymin_sp.setValue(lo)
+            ymax_sp.setValue(hi)
+        finally:
+            mode_cb.blockSignals(False)
+            ymin_sp.blockSignals(False)
+            ymax_sp.blockSignals(False)
+        vb._programmatic = True
+        try:
+            plot.enableAutoRange(axis="y", enable=False)
+        finally:
+            vb._programmatic = False
+
+    def _apply_live_x_range(self, t_latest: float) -> None:
+        span = max(0.5, float(self._view_span_x))
+        x0 = max(0.0, float(t_latest) - span)
+        x1 = max(span, float(t_latest))
+        self.ecg_vb._programmatic = True
+        try:
+            self.ecg_plot.setXRange(x0, x1, padding=0.0)
+        finally:
+            self.ecg_vb._programmatic = False
+
+    def return_to_home(self) -> None:
+        """Resume live X auto-following and reset ECG & EDA Y-scales back to Adaptive."""
+        self._follow_live_x = True
+        self._view_span_x = float(self.cfg.display_window_s)
+        for target in ("ecg", "eda"):
+            plot, vb, mode_cb, ymin_sp, ymax_sp = self._plot_parts(target)
+            mode_cb.blockSignals(True)
+            adap_idx = mode_cb.findData("adaptive")
+            if adap_idx >= 0:
+                mode_cb.setCurrentIndex(adap_idx)
+            mode_cb.blockSignals(False)
+            ymin_sp.setEnabled(False)
+            ymax_sp.setEnabled(False)
+            vb._programmatic = True
+            try:
+                plot.enableAutoRange(axis="y", enable=True)
+            finally:
+                vb._programmatic = False
+
+        t_latest = self._engine.get_feature_render_data()[2]
+        if t_latest > 0:
+            self._apply_live_x_range(t_latest)
+        else:
+            self._apply_live_x_range(self._view_span_x)
+        self._update_status_text(t_latest)
 
     def _refresh_streams(self, initial: bool = False) -> None:
         self.stream_combo.blockSignals(True)
@@ -730,6 +1036,8 @@ class BiofeedbackWindow(QMainWindow):
 
         # Keep graphs visible whenever either signals or features are shown
         any_graph = show_sig or show_feat
+        self.ecg_ctrl_bar.setVisible(any_graph)
+        self.eda_ctrl_bar.setVisible(any_graph)
         self.ecg_plot.setVisible(any_graph)
         self.eda_plot.setVisible(any_graph)
         self.signals_paused_lbl.setVisible(not any_graph)
@@ -737,6 +1045,82 @@ class BiofeedbackWindow(QMainWindow):
         self._update_timer_interval()
         if self._running:
             self._render_ui()
+
+    def _sync_control_ui_from_cfg(self) -> None:
+        ctrl = self.cfg.control
+        widgets: list[Any] = [
+            self.ctrl_source_combo,
+            self.ctrl_norm_combo,
+            self.ctrl_min_spin,
+            self.ctrl_max_spin,
+            self.cb_ctrl_invert,
+            self.spin_ctrl_smooth,
+            *self._ctrl_weight_spins.values(),
+        ]
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            src_key = "__weighted__" if ctrl.mode == "weighted" else ctrl.primary_feature
+            s_idx = self.ctrl_source_combo.findData(src_key)
+            if s_idx >= 0:
+                self.ctrl_source_combo.setCurrentIndex(s_idx)
+            self.ctrl_weights_widget.setVisible(ctrl.mode == "weighted")
+            for k, sp in self._ctrl_weight_spins.items():
+                sp.setValue(float(ctrl.weights.get(k, 0.0)))
+
+            n_idx = self.ctrl_norm_combo.findData(ctrl.norm_mode)
+            if n_idx >= 0:
+                self.ctrl_norm_combo.setCurrentIndex(n_idx)
+
+            is_cal = ctrl.norm_mode == "calibration"
+            self.ctrl_min_spin.setReadOnly(is_cal)
+            self.ctrl_max_spin.setReadOnly(is_cal)
+            if is_cal:
+                cmin, cmax = ctrl.recompute_cal_bounds()
+                self.ctrl_min_spin.setValue(float(cmin))
+                self.ctrl_max_spin.setValue(float(cmax))
+            else:
+                self.ctrl_min_spin.setValue(float(ctrl.manual_min))
+                self.ctrl_max_spin.setValue(float(ctrl.manual_max))
+
+            self.cb_ctrl_invert.setChecked(bool(ctrl.invert))
+            self.spin_ctrl_smooth.setValue(float(ctrl.smoothing))
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+
+    def _on_control_cfg_changed(self) -> None:
+        ctrl = self.cfg.control
+        src_data = str(self.ctrl_source_combo.currentData() or "bpm_rolling")
+        if src_data == "__weighted__":
+            ctrl.mode = "weighted"
+            for k, sp in self._ctrl_weight_spins.items():
+                ctrl.weights[k] = float(sp.value())
+        else:
+            ctrl.mode = "single"
+            ctrl.primary_feature = src_data
+        self.ctrl_weights_widget.setVisible(ctrl.mode == "weighted")
+
+        ctrl.norm_mode = str(self.ctrl_norm_combo.currentData() or "manual")
+        is_cal = ctrl.norm_mode == "calibration"
+        self.ctrl_min_spin.setReadOnly(is_cal)
+        self.ctrl_max_spin.setReadOnly(is_cal)
+
+        if is_cal:
+            cmin, cmax = ctrl.recompute_cal_bounds()
+            self.ctrl_min_spin.blockSignals(True)
+            self.ctrl_max_spin.blockSignals(True)
+            self.ctrl_min_spin.setValue(float(cmin))
+            self.ctrl_max_spin.setValue(float(cmax))
+            self.ctrl_min_spin.blockSignals(False)
+            self.ctrl_max_spin.blockSignals(False)
+        else:
+            ctrl.manual_min = float(self.ctrl_min_spin.value())
+            ctrl.manual_max = float(self.ctrl_max_spin.value())
+
+        ctrl.invert = self.cb_ctrl_invert.isChecked()
+        ctrl.smoothing = float(self.spin_ctrl_smooth.value())
+        self._engine.update_config(self.cfg)
 
     def _on_advanced_toggled(self, checked: bool) -> None:
         self.adv_filter_box.setVisible(bool(checked))
@@ -858,6 +1242,8 @@ class BiofeedbackWindow(QMainWindow):
     def _on_cfg_changed(self) -> None:
         cfg = self._engine.cfg
         cfg.display_window_s = float(self.spin_disp_win.value())
+        if self._follow_live_x:
+            self._view_span_x = cfg.display_window_s
         cfg.bpm_window_s = float(self.spin_bpm_win.value())
         cfg.scr_window_s = float(self.spin_scr_win.value())
         cfg.eda_scale_m = float(self.spin_eda_m.value())
@@ -1134,6 +1520,8 @@ class BiofeedbackWindow(QMainWindow):
             f"Streaming @ ~{self._fs:.0f} Hz | t={t_latest:.1f}s | LSL={lsl_state} | "
             f"Signals={sig_state} | Features={feat_state}"
         )
+        if not self._follow_live_x:
+            msg += " | Paused X (Return to Home to resume)"
         if self._rec_proc is not None and self._rec_proc.poll() is None:
             st = self._rec_stats
             msg += (
@@ -1156,6 +1544,7 @@ class BiofeedbackWindow(QMainWindow):
         if cal_ver != self._last_cal_version:
             self._last_cal_version = cal_ver
             self._update_template_plot()
+            self._sync_control_ui_from_cfg()
             if cal_summary:
                 self.lbl_cal_status.setText(f"Calibrated — {cal_summary}")
                 self.status_lbl.setText(f"Calibration complete: {cal_summary}")
@@ -1185,16 +1574,16 @@ class BiofeedbackWindow(QMainWindow):
                 else:
                     self.eda_scatter.setData(x=[], y=[])
 
-            if t_sig > 0:
-                x0 = max(0.0, t_sig - self.cfg.display_window_s)
-                x1 = max(self.cfg.display_window_s, t_sig)
-                self.ecg_plot.setXRange(x0, x1, padding=0.01)
+            if self._follow_live_x and t_sig > 0:
+                self._apply_live_x_range(t_sig)
 
-        # Control panel KPI metrics always update live regardless of graph toggles
+        # Control panel KPI metrics & normalized control readout always update live
         self.lbl_bpm.setText(f"{s.bpm_rolling:.1f} BPM" if s.bpm_rolling > 0 else "-- BPM")
         self.lbl_tonic.setText(f"{s.eda_tonic:.2f} {self.cfg.eda_unit}")
         self.lbl_phasic.setText(f"{s.eda_phasic:+.2f} {self.cfg.eda_unit}")
         self.lbl_scr_rate.setText(f"{s.eda_scr_rate_per_min:.1f} /min")
+        self.ctrl_bar.setValue(int(round(max(0.0, min(1.0, s.biofeedback_norm)) * 1000)))
+        self.lbl_ctrl_val.setText(f"{s.biofeedback_norm:.2f}")
         if last_ev is not None:
             self.lbl_last_ev.setText(
                 f"Last Event: {last_ev.kind} @ {last_ev.time_s:.2f}s (r={last_ev.confidence:.2f})"
@@ -1257,6 +1646,7 @@ class BiofeedbackWindow(QMainWindow):
         self.eda_plot.setLabel("left", f"EDA ({cfg.eda_unit})")
         self._last_cal_version = self._engine.calibration_version
         self._update_template_plot()
+        self._sync_control_ui_from_cfg()
         self._rebuild_filter_cards()
         self.lbl_cal_status.setText("Loaded saved calibration templates.")
 

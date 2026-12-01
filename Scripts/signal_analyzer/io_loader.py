@@ -16,6 +16,7 @@ _LSL_COL_ALIASES = {"lsl_timestamp", "lsl_time", "timestamp", "timestamps"}
 
 
 def _estimate_sample_rate(time_s: np.ndarray) -> float:
+    """Estimate sample rate robustly, falling back to mean rate under USB serial batching."""
     if len(time_s) < 2:
         return 1.0
     diffs = np.diff(time_s)
@@ -23,7 +24,16 @@ def _estimate_sample_rate(time_s: np.ndarray) -> float:
     if len(pos) == 0:
         return 1.0
     med = float(np.median(pos))
-    return (1.0 / med) if med > 0 else 1.0
+    fs_med = (1.0 / med) if med > 0 else 1.0
+
+    dur = float(time_s[-1] - time_s[0])
+    if np.isfinite(dur) and dur > 0:
+        fs_avg = (len(time_s) - 1) / dur
+        p95 = float(np.percentile(pos, 95))
+        # USB serial adapters often batch lines into ~16-32 ms bursts (tiny median dt, huge p95/median)
+        if med > 0 and (p95 / med) > 3.0 and (fs_med / max(fs_avg, 1e-9)) > 1.5:
+            return float(fs_avg)
+    return float(fs_med)
 
 
 def _try_float(val: str) -> float:

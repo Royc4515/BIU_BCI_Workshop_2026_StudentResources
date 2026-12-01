@@ -82,6 +82,9 @@ class BiofeedbackEngine:
         self._t_latest: float = 0.0
         self._last_snapshot = FeatureSnapshot()
         self._last_event: DetectedEvent | None = None
+        self._control_ema: float | None = None
+        self._cal_feat_samples: dict[str, list[float]] = {}
+        self._last_feature_map: dict[str, float] = {}
 
     @property
     def running(self) -> bool:
@@ -133,6 +136,9 @@ class BiofeedbackEngine:
             self._t_latest = 0.0
             self._last_snapshot = FeatureSnapshot()
             self._last_event = None
+            self._control_ema = None
+            self._cal_feat_samples.clear()
+            self._last_feature_map.clear()
             self._calibrating = False
             self._cal_progress_pct = 0
 
@@ -283,6 +289,37 @@ class BiofeedbackEngine:
             self._cal_ecg_y.clear()
             self._cal_eda_t.clear()
             self._cal_eda_y.clear()
+            self._cal_feat_samples.clear()
+
+    def _compute_control_norm_locked(self, feat_map: dict[str, float]) -> float:
+        ctrl = self.cfg.control
+        if ctrl.mode == "weighted":
+            raw_val = sum(float(w) * float(feat_map.get(k, 0.0)) for k, w in ctrl.weights.items())
+        else:
+            raw_val = float(feat_map.get(ctrl.primary_feature, 0.0))
+
+        if ctrl.norm_mode == "calibration":
+            lo = float(ctrl.cal_min)
+            hi = float(ctrl.cal_max)
+        else:
+            lo = float(ctrl.manual_min)
+            hi = float(ctrl.manual_max)
+
+        span = hi - lo
+        if abs(span) < 1e-9:
+            u = 0.5
+        else:
+            u = float(np.clip((raw_val - lo) / span, 0.0, 1.0))
+
+        if ctrl.invert:
+            u = 1.0 - u
+
+        alpha = float(np.clip(ctrl.smoothing, 0.0, 0.95))
+        if self._control_ema is None or alpha <= 1e-6:
+            self._control_ema = u
+        else:
+            self._control_ema = alpha * self._control_ema + (1.0 - alpha) * u
+        return float(np.clip(self._control_ema, 0.0, 1.0))
 
     def _finish_calibration_locked(self) -> None:
         self._calibrating = False
@@ -293,11 +330,44 @@ class BiofeedbackEngine:
             y_e = np.concatenate(self._cal_ecg_y)
             cal_ecg = self._ecg_det.calibrate(t_e, y_e, self._fs)
             parts.append(f"ECG: {cal_ecg.n_beats_used} beats (r>={cal_ecg.corr_threshold:.2f})")
+            if "bpm_rolling" not in self._cal_feat_samples or len(self._cal_feat_samples["bpm_rolling"]) < 2:
+                cal_evs, _ = self._ecg_det.process_chunk(t_e, y_e, y_e, t_e, online_adapt=False)
+                self._ecg_det.reset_state()
+                if len(cal_evs) >= 2:
+                    ev_times = np.array([e.time_s for e in cal_evs], dtype=float)
+                    ev_amps = np.array([e.amplitude for e in cal_evs], dtype=float)
+                    rr = np.diff(ev_times)
+                    valid_rr = rr[(rr >= 0.28) & (rr <= 2.2)]
+                    if len(valid_rr) > 0:
+                        self._cal_feat_samples["ecg_ibi_s"] = valid_rr.tolist()
+                        self._cal_feat_samples["bpm_rolling"] = (60.0 / valid_rr).tolist()
+                    if len(ev_amps) > 0:
+                        self._cal_feat_samples["ecg_rpeak_amp"] = ev_amps.tolist()
         if self._cal_eda_t:
             t_d = np.concatenate(self._cal_eda_t)
             y_d = np.concatenate(self._cal_eda_y)
             cal_eda = self._eda_det.calibrate(t_d, y_d, self._fs)
             parts.append(f"EDA: {cal_eda.n_events_used} SCRs (r>={cal_eda.corr_threshold:.2f})")
+
+        stats_out: dict[str, list[float]] = {}
+        for k, vals in self._cal_feat_samples.items():
+            if not vals:
+                continue
+            arr = np.asarray(vals, dtype=float)
+            arr = arr[np.isfinite(arr)]
+            if len(arr) == 0:
+                continue
+            stats_out[k] = [
+                float(np.mean(arr)),
+                float(np.std(arr)),
+                float(np.percentile(arr, 5)),
+                float(np.percentile(arr, 95)),
+            ]
+        if stats_out:
+            self.cfg.control.cal_feature_stats = stats_out
+            cmin, cmax = self.cfg.control.recompute_cal_bounds()
+            parts.append(f"Ctrl: [{cmin:.2f}, {cmax:.2f}]")
+
         self._cal_summary = " | ".join(parts) if parts else "Calibration complete"
         self.calibration_version += 1
 
@@ -398,7 +468,30 @@ class BiofeedbackEngine:
             if rec_feat:
                 self._trim_display_events_locked()
 
+            bpm = self._rpeak_win.rolling_bpm(self._t_latest)
+            rpeak_amp = self._rpeak_win.rolling_mean_amplitude(self._t_latest)
+            ibi_s = self._rpeak_win.rolling_mean_ibi_s(self._t_latest)
+            scr_rate = self._scr_win.rolling_rate_per_min(self._t_latest, self._t_latest)
+
+            feat_map = {
+                "bpm_rolling": bpm,
+                "eda_tonic": tonic_val,
+                "eda_phasic": phasic_val,
+                "eda_scr_rate_per_min": scr_rate,
+                "ecg_rpeak_amp": rpeak_amp,
+                "ecg_ibi_s": ibi_s,
+                "ecg_filtered": ecg_val,
+                "eda_filtered": eda_val,
+            }
+            self._last_feature_map = feat_map
+
             if self._calibrating:
+                for fk, fv in feat_map.items():
+                    if not np.isfinite(fv):
+                        continue
+                    if fk in {"bpm_rolling", "ecg_ibi_s", "ecg_rpeak_amp"} and fv <= 0.0:
+                        continue
+                    self._cal_feat_samples.setdefault(fk, []).append(float(fv))
                 if self._cal_start_t is None:
                     self._cal_start_t = float(t_rel[0])
                 elapsed_cal = self._t_latest - self._cal_start_t
@@ -408,8 +501,7 @@ class BiofeedbackEngine:
                 if elapsed_cal >= self.cfg.calibration_duration_s:
                     self._finish_calibration_locked()
 
-            bpm = self._rpeak_win.rolling_bpm(self._t_latest)
-            scr_rate = self._scr_win.rolling_rate_per_min(self._t_latest, self._t_latest)
+            ctrl_norm = self._compute_control_norm_locked(feat_map)
             self._last_snapshot = FeatureSnapshot(
                 ecg_filtered=ecg_val,
                 bpm_rolling=bpm,
@@ -421,6 +513,7 @@ class BiofeedbackEngine:
                 eda_scr_event=scr_flag,
                 eda_scr_conf=scr_conf,
                 eda_scr_rate_per_min=scr_rate,
+                biofeedback_norm=ctrl_norm,
             )
             if self._outlets is not None:
                 if self._outlets.raw_outlet is not None:

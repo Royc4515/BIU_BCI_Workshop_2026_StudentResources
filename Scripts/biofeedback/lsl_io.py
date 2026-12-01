@@ -14,6 +14,8 @@ _OWN_STREAM_NAMES = {
     "BiofeedbackFeatures",
     "BiofeedbackEvents",
     "BiofeedbackFiltered",
+    "BiofeedbackControl",
+    "BiofeedbackStimulus",
     "SyntheticBioSignals",
 }
 
@@ -260,9 +262,23 @@ class BiofeedbackLSLOutlets:
             ch.append_child_value("unit", unit)
             ch.append_child_value("type", "BiofeedbackFiltered")
 
+        c_info = StreamInfo(
+            name="BiofeedbackControl",
+            type="BiofeedbackControl",
+            channel_count=1,
+            nominal_srate=float(feature_rate_hz),
+            channel_format=cf_float32,
+            source_id="biu_bci_biofeedback_control_2026",
+        )
+        c_ch = c_info.desc().append_child("channels").append_child("channel")
+        c_ch.append_child_value("label", "biofeedback_norm")
+        c_ch.append_child_value("unit", "0-1")
+        c_ch.append_child_value("type", "BiofeedbackControl")
+
         self.feature_outlet: StreamOutlet | None = StreamOutlet(f_info)
         self.event_outlet: StreamOutlet | None = StreamOutlet(e_info)
         self.filtered_outlet: StreamOutlet | None = StreamOutlet(flt_info)
+        self.control_outlet: StreamOutlet | None = StreamOutlet(c_info)
         self.raw_outlet: StreamOutlet | None = None
 
         if raw_channel_labels:
@@ -287,13 +303,15 @@ class BiofeedbackLSLOutlets:
     def push_features(
         self, snapshot: FeatureSnapshot, lsl_ts: float, force: bool = False
     ) -> bool:
-        """Push feature vector, rate-limited to feature_rate_hz unless force=True."""
+        """Push feature vector (+ 0-1 control channel), rate-limited to feature_rate_hz unless force=True."""
         if self.feature_outlet is None:
             return False
         now = time.monotonic()
         if not force and (now - self._last_feature_push_wall) < self._feature_period_s:
             return False
         self.feature_outlet.push_sample(snapshot.to_list(), timestamp=float(lsl_ts))
+        if self.control_outlet is not None:
+            self.control_outlet.push_sample([float(snapshot.biofeedback_norm)], timestamp=float(lsl_ts))
         self._last_feature_push_wall = now
         return True
 
@@ -327,4 +345,5 @@ class BiofeedbackLSLOutlets:
         self.feature_outlet = None
         self.event_outlet = None
         self.filtered_outlet = None
+        self.control_outlet = None
         self.raw_outlet = None

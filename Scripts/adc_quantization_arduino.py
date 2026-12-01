@@ -136,7 +136,7 @@ class SerialRecorderThread(QThread):
         self,
         port: str,
         baud: int = 9600,
-        max_duration_s: float = 5.0,
+        max_duration_s: float = 20.0,
         unit_mode: str = "auto",
     ) -> None:
         super().__init__()
@@ -219,8 +219,8 @@ class ArduinoCanvas(QuantizationCanvas):
         self.source_label = "Waiting for Arduino recording (press Record)"
 
         # Start with an empty flat baseline until first recording
-        self.duration_s = 5.0
-        self.t = np.array([0.0, 5.0], dtype=np.float64)
+        self.duration_s = 30.0
+        self.t = np.array([0.0, 30.0], dtype=np.float64)
         self.v_orig = np.array([0.0, 0.0], dtype=np.float64)
         self.v_quant, self.bins = quantize_signal(self.v_orig, self.bits, self.V_MAX)
         self.t_interp, self.v_interp = self.t.copy(), self.v_orig.copy()
@@ -578,10 +578,10 @@ class ArduinoMainWindow(QMainWindow):
 
         row1.addWidget(QLabel("<b>Duration (s):</b>"))
         self.rec_dur_spin = QDoubleSpinBox()
-        self.rec_dur_spin.setRange(0.5, 5.0)
+        self.rec_dur_spin.setRange(0.5, 30.0)
         self.rec_dur_spin.setSingleStep(0.5)
         self.rec_dur_spin.setDecimals(1)
-        self.rec_dur_spin.setValue(5.0)
+        self.rec_dur_spin.setValue(30.0)
         row1.addWidget(self.rec_dur_spin)
 
         row1.addWidget(QLabel("<b>Units:</b>"))

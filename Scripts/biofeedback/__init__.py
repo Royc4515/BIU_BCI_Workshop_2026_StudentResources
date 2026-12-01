@@ -12,11 +12,13 @@ from .dsp_realtime import (
 from .engine import BiofeedbackEngine
 from .lsl_io import BiofeedbackLSLOutlets, LSLInputSource, SyntheticBioSource, discover_lsl_streams
 from .models import (
+    CONTROL_SOURCE_FEATURES,
     FEATURE_CHANNELS,
     FILTERED_CHANNELS,
     REALTIME_FILTER_DISPLAY_NAMES,
     REALTIME_FILTER_TYPES,
     CausalFilterSpec,
+    ControlOutputConfig,
     DetectedEvent,
     ECGCalibration,
     EDACalibration,
@@ -28,10 +30,12 @@ from .recorder import LSLSessionRecorder
 __all__ = [
     "BiofeedbackEngine",
     "BiofeedbackLSLOutlets",
+    "CONTROL_SOURCE_FEATURES",
     "CausalECGPreprocessor",
     "CausalEDAPreprocessor",
     "CausalFilterSpec",
     "CausalSOSFilter",
+    "ControlOutputConfig",
     "DetectedEvent",
     "ECGCalibration",
     "ECGRPeakTemplateDetector",
