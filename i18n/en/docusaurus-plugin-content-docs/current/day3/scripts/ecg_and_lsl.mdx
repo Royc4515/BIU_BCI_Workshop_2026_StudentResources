@@ -1,0 +1,21 @@
+---
+sidebar_label: "ECG, LSL & Signal Analysis"
+sidebar_position: 1
+draft: false
+---
+import GitHubCodeViewer from '@site/src/components/GitHubCodeViewer';
+
+# Scripts — Day 3: ECG, LSL Streaming & Signal Analysis
+
+Scripts referenced in Day 3 slides (from [`Scripts/`](https://github.com/urikorisky/BIU_BCI_Workshop_2026_StudentResources/tree/main/Scripts)):
+
+## 1. Arduino ECG Sampling (Slides 16, 19)
+<GitHubCodeViewer path="Scripts/Read_Analog_Input/Read_Analog_Input.ino" defaultOpen={true} />
+<GitHubCodeViewer path="Scripts/ECG_AD8232_250Hz/ECG_AD8232_250Hz.ino" />
+
+## 2. Serial → LSL Bridge (Slides 17, 19)
+<GitHubCodeViewer path="Scripts/serial_to_lsl.py" />
+
+## 3. XDF Viewer & Signal Analyzer (Slide 21)
+<GitHubCodeViewer path="Scripts/xdf_visualizer.py" />
+<GitHubCodeViewer path="Scripts/signal_analyzer.py" />

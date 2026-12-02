@@ -1,0 +1,21 @@
+---
+sidebar_label: "ECG, LSL וניתוח אותות"
+sidebar_position: 1
+draft: false
+---
+import GitHubCodeViewer from '@site/src/components/GitHubCodeViewer';
+
+# סקריפטים — יום 3: ECG, הזרמה ל-LSL וניתוח אותות
+
+קבצי הקוד המוזכרים במצגת יום 3 (מתוך [`Scripts/`](https://github.com/urikorisky/BIU_BCI_Workshop_2026_StudentResources/tree/main/Scripts)):
+
+## 1. דגימת Arduino ל-ECG (שקפים 16, 19)
+<GitHubCodeViewer path="Scripts/Read_Analog_Input/Read_Analog_Input.ino" defaultOpen={true} />
+<GitHubCodeViewer path="Scripts/ECG_AD8232_250Hz/ECG_AD8232_250Hz.ino" />
+
+## 2. גשר Serial → LSL (שקפים 17, 19)
+<GitHubCodeViewer path="Scripts/serial_to_lsl.py" />
+
+## 3. צפייה בהקלטות XDF וניתוח אותות (שקף 21)
+<GitHubCodeViewer path="Scripts/xdf_visualizer.py" />
+<GitHubCodeViewer path="Scripts/signal_analyzer.py" />
