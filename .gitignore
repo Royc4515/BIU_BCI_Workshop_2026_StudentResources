@@ -26,3 +26,6 @@ _local_hidden/
 node_modules/
 .docusaurus/
 .cache-loader/
+
+# Downloaded third-party raw EEG (no redistribution license) — fetched by the analysis scripts
+Prerecorded_Data/03_Muse_Mental_State_Focus/raw/
