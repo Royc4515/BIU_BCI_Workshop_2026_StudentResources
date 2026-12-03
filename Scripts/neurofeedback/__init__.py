@@ -6,16 +6,25 @@ from .models import (
     NEURO_CONTROL_FEATURES,
     NEURO_FEATURE_CHANNELS,
     NEURO_FILTERED_CHANNELS,
+    AsymmetryConfig,
+    BlinkDetectorConfig,
     CausalFilterSpec,
+    ERDERSConfig,
+    ERPTemplateConfig,
     NeuroArtifactEvent,
     NeuroControlConfig,
     NeuroPipelineConfig,
     NeuroSnapshot,
+    SSVEPCCAConfig,
 )
 
 __all__ = [
+    "AsymmetryConfig",
+    "BlinkDetectorConfig",
     "CausalFilterSpec",
     "EEG_BANDS",
+    "ERDERSConfig",
+    "ERPTemplateConfig",
     "NEURO_CONTROL_FEATURES",
     "NEURO_FEATURE_CHANNELS",
     "NEURO_FILTERED_CHANNELS",
@@ -24,4 +33,5 @@ __all__ = [
     "NeuroPipelineConfig",
     "NeuroSnapshot",
     "NeurofeedbackEngine",
+    "SSVEPCCAConfig",
 ]

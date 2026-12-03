@@ -12,7 +12,8 @@ Goal:
       - Step 5: Build a simple accumulating single-trial classifier
 
 Instructions:
-    Search for every 'TODO' block below and fill in the missing lines.
+    TODOs 1-4 are pre-filled from yesterday's class. Start at TODO 5!
+    Search for each remaining 'TODO' block below and fill in the missing lines.
     Run the script after each step to check your printed outputs and plots!
 """
 
@@ -26,11 +27,8 @@ from scipy.signal import butter, filtfilt, spectrogram
 # =============================================================================
 # STEP 1: Settings & File Paths
 # =============================================================================
-# Update DATA_DIR if your B01T_csv folder is in a different location
-DATA_DIR = Path(
-    r"C:\Uri\Work\BIU\Teaching\BCI_Workshop_2026\Development\Sandbox\EEG_Datasets"
-    r"\02_BNCI_Dataset_2b_Motor_Imagery\B01T_csv"
-)
+# Automatically look in the same folder as this script for B01T_session*.csv
+DATA_DIR = Path(__file__).resolve().parent
 
 SESSIONS = [1, 2, 3]          # All 3 training sessions (400 trials total)
 FS = 250                      # Sampling rate in Hz (250 samples per second)
@@ -72,14 +70,13 @@ for sess_num in SESSIONS:
     artifacts = trials_table["artifact"].to_numpy()
 
     for i in range(len(onsets)):
-        # TODO 1: Skip trials marked as artifact (when artifacts[i] == 1)
-        # Hint: use `if ...: continue`
-        raise NotImplementedError("Complete TODO 1: skip artifact trials")
+        # [Pre-filled from yesterday] TODO 1: Skip trials marked as artifact (when artifacts[i] == 1)
+        if artifacts[i] == 1:
+            continue
 
-        # TODO 2: Compute `start` and `end` sample indices for this 7-second trial
-        # Hint: start = int(onsets[i]); end = start + EPOCH_SAMPLES
+        # [Pre-filled from yesterday] TODO 2: Compute `start` and `end` sample indices for this 7-second trial
         start = int(onsets[i])
-        end = None  # <-- replace None
+        end = start + EPOCH_SAMPLES
 
         if end > len(c3_signal):
             continue
@@ -87,9 +84,13 @@ for sess_num in SESSIONS:
         epoch_c3 = c3_signal[start:end]
         epoch_c4 = c4_signal[start:end]
 
-        # TODO 3: Append epoch_c3 and epoch_c4 to left_c3/left_c4 when
-        # labels[i] == "left_hand", or to right_c3/right_c4 when "right_hand".
-        raise NotImplementedError("Complete TODO 3: sort trials into left vs. right lists")
+        # [Pre-filled from yesterday] TODO 3: Sort trials into left_hand vs. right_hand lists
+        if labels[i] == "left_hand":
+            left_c3.append(epoch_c3)
+            left_c4.append(epoch_c4)
+        elif labels[i] == "right_hand":
+            right_c3.append(epoch_c3)
+            right_c4.append(epoch_c4)
 
 left_c3 = np.array(left_c3)
 left_c4 = np.array(left_c4)
@@ -115,8 +116,8 @@ def compute_mu_erd_percent(epochs_2d):
     all_powers = []
 
     for trial in epochs_2d:
-        # TODO 4: Bandpass-filter `trial` to 8-13 Hz using filtfilt(b_mu, a_mu, trial)
-        filtered = None  # <-- replace None
+        # [Pre-filled from yesterday] TODO 4: Bandpass-filter `trial` to 8-13 Hz using filtfilt(b_mu, a_mu, trial)
+        filtered = filtfilt(b_mu, a_mu, trial)
 
         # TODO 5: Compute instantaneous power by squaring `filtered`
         power = None     # <-- replace None
@@ -246,16 +247,19 @@ imagery_mask = (TIME_AXIS >= IMAGERY_START_SEC) & (TIME_AXIS <= IMAGERY_END_SEC)
 
 
 def single_trial_score(epoch_c3, epoch_c4):
-    """Compute one Mu laterality score (C3_ERD - C4_ERD) for a single trial."""
+    """Compute one direct Mu hemispheric asymmetry score 10*log10(C3/C4) [dB] for a single trial."""
     pow_c3 = filtfilt(b_mu, a_mu, epoch_c3) ** 2
     pow_c4 = filtfilt(b_mu, a_mu, epoch_c4) ** 2
 
-    # TODO 10: Compute % Mu power change during imagery_mask vs. baseline_mask
-    # for both C3 and C4, then return (erd_c3 - erd_c4).
+    # TODO 10: Compare C3 vs. C4 Mu power directly during imagery_mask in dB:
+    # 10.0 * np.log10(mean_c3 / mean_c4). Why direct comparison instead of
+    # dividing by a 2-s baseline? Single-trial baselines are noisy, whereas C3 vs. C4
+    # cancels shared background fluctuations while keeping the Step 4 dB math!
     # Hint:
-    #   base_c3 = np.mean(pow_c3[baseline_mask])
-    #   erd_c3 = ((np.mean(pow_c3[imagery_mask]) - base_c3) / base_c3) * 100.0
-    raise NotImplementedError("Complete TODO 10: compute C3 - C4 single-trial score")
+    #   mean_c3 = np.mean(pow_c3[imagery_mask])
+    #   mean_c4 = np.mean(pow_c4[imagery_mask])
+    #   return 10.0 * np.log10(mean_c3 / mean_c4)
+    raise NotImplementedError("Complete TODO 10: compute 10*log10(mean_c3 / mean_c4) asymmetry score")
 
 
 # Interleave Left and Right trials so events accumulate evenly
@@ -316,7 +320,7 @@ print(
 
 # --- Plot 3: Accumulating Single-Trial Classifier ---
 fig3, axes3 = plt.subplots(1, 2, figsize=(12, 4.5))
-fig3.suptitle("Step 5: Simple Accumulating Single-Trial Classifier (C3 − C4 Mu ERD)", fontsize=13)
+fig3.suptitle("Step 5: Simple Accumulating Single-Trial Classifier (C3 vs. C4 Mu Asymmetry)", fontsize=13)
 
 axes3[0].plot(trial_numbers, running_accuracy, color="#16a34a", linewidth=2, label="Cumulative Accuracy")
 axes3[0].axhline(50.0, color="gray", linestyle="--", label="Chance (50%)")
@@ -327,12 +331,12 @@ axes3[0].set_ylim(30, 100)
 axes3[0].grid(True, alpha=0.3)
 axes3[0].legend(loc="lower right")
 
-bins = np.linspace(-150, 150, 35)
+bins = np.linspace(-10, 6, 33)
 axes3[1].hist(seen_left_scores, bins=bins, alpha=0.55, color="#2563eb", label="Left Hand trials")
 axes3[1].hist(seen_right_scores, bins=bins, alpha=0.55, color="#ea580c", label="Right Hand trials")
 axes3[1].axvline(threshold_history[-1], color="black", linestyle="--", linewidth=2, label="Final Threshold")
-axes3[1].set_title("Single-Trial Scores (C3 ERD − C4 ERD)")
-axes3[1].set_xlabel("Laterality Score (% Mu Change)")
+axes3[1].set_title("Single-Trial Scores: 10·log10(C3 / C4) [dB]")
+axes3[1].set_xlabel("Mu Hemispheric Asymmetry (dB)")
 axes3[1].set_ylabel("Number of Trials")
 axes3[1].grid(True, alpha=0.3)
 axes3[1].legend(loc="upper right")

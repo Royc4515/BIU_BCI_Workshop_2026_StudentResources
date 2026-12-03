@@ -1,4 +1,4 @@
-"""Data models, LSL schema, frequency bands, and calibration state for Real-Time Neurofeedback."""
+"""Data models, LSL schema, conceptual detector configs, and calibration state."""
 
 from __future__ import annotations
 
@@ -56,7 +56,9 @@ class CausalFilterSpec:
         )
 
 
-def default_eeg_filters(low_hz: float = 1.0, high_hz: float = 45.0, include_notch: bool = True) -> list[CausalFilterSpec]:
+def default_eeg_filters(
+    low_hz: float = 1.0, high_hz: float = 45.0, include_notch: bool = True
+) -> list[CausalFilterSpec]:
     specs = [
         CausalFilterSpec(
             filter_type="bandpass",
@@ -73,6 +75,151 @@ def default_eeg_filters(low_hz: float = 1.0, high_hz: float = 45.0, include_notc
     return specs
 
 
+@dataclass
+class BlinkDetectorConfig:
+    """Fine-grained real-time & demo parameters for eye-blink artifact detection."""
+
+    enabled: bool = True
+    bp_low_hz: float = 0.5
+    bp_high_hz: float = 6.0
+    amp_threshold_uv: float = 75.0
+    polarity: str = "both"  # "positive", "negative", or "both"
+    min_duration_ms: float = 80.0
+    max_duration_ms: float = 650.0
+    min_slope_uv_per_s: float = 100.0
+    template_corr_threshold: float = 0.50
+    refractory_ms: float = 300.0
+    hold_pad_ms: float = 250.0
+    emg_ratio_threshold: float = 0.45
+    action: str = "freeze"  # "freeze", "zero", or "flag_only"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "BlinkDetectorConfig":
+        valid = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        return cls(**valid)
+
+
+@dataclass
+class ERPTemplateConfig:
+    """Editable + Bayesian/EMA-adaptive ERP template matcher configuration."""
+
+    preset_name: str = "P300"  # "P300", "N100", "N170", "ERN", "N400", "MMN", "QRS", "Custom Vector"
+    window_ms: float = 600.0
+    polarity: int = 1  # +1 or -1
+    latency_shift_ms: float = 0.0
+    width_scale: float = 1.0
+    custom_times_ms: list[float] = field(default_factory=list)
+    custom_values: list[float] = field(default_factory=list)
+    prior_weight: float = 0.50  # 1.0 = keep pure prior, 0.0 = pure subject data
+    online_adapt: bool = True
+    ema_lr: float = 0.08
+    corr_threshold: float = 0.65
+    amp_min_uv: float = 12.0
+    refractory_s: float = 0.45
+    bp_low_hz: float = 0.5
+    bp_high_hz: float = 20.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ERPTemplateConfig":
+        valid = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        cfg = cls(**valid)
+        cfg.custom_times_ms = [float(x) for x in cfg.custom_times_ms]
+        cfg.custom_values = [float(x) for x in cfg.custom_values]
+        return cfg
+
+
+@dataclass
+class ERDERSConfig:
+    """Baseline-normalized oscillatory ERD/ERS detector configuration."""
+
+    band_preset: str = "mu"  # "mu", "alpha", "smr", "beta", "theta", "custom"
+    low_hz: float = 8.0
+    high_hz: float = 12.0
+    baseline_power: float | None = None
+
+    def resolved_bounds(self) -> tuple[float, float]:
+        presets = {
+            "mu": (8.0, 12.0),
+            "alpha": (8.0, 13.0),
+            "smr": (12.0, 15.0),
+            "beta": (13.0, 30.0),
+            "theta": (4.0, 8.0),
+        }
+        if self.band_preset in presets:
+            return presets[self.band_preset]
+        lo = max(0.5, float(self.low_hz))
+        hi = max(lo + 0.5, float(self.high_hz))
+        return lo, hi
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ERDERSConfig":
+        valid = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        return cls(**valid)
+
+
+@dataclass
+class SSVEPCCAConfig:
+    """Calibration-free Canonical Correlation Analysis (CCA) SSVEP detector config."""
+
+    stim_freqs_hz: list[float] = field(default_factory=lambda: [10.0, 12.0, 15.0])
+    target_freq_hz: float = 10.0
+    n_harmonics: int = 2
+    window_s: float = 2.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "stim_freqs_hz": [float(f) for f in self.stim_freqs_hz],
+            "target_freq_hz": float(self.target_freq_hz),
+            "n_harmonics": int(self.n_harmonics),
+            "window_s": float(self.window_s),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "SSVEPCCAConfig":
+        freqs = [float(x) for x in data.get("stim_freqs_hz", [10.0, 12.0, 15.0])] or [10.0, 12.0, 15.0]
+        return cls(
+            stim_freqs_hz=freqs,
+            target_freq_hz=float(data.get("target_freq_hz", freqs[0])),
+            n_harmonics=int(data.get("n_harmonics", 2)),
+            window_s=float(data.get("window_s", 2.0)),
+        )
+
+
+@dataclass
+class AsymmetryConfig:
+    """Hemispheric Ch1 vs Ch2 power asymmetry configuration."""
+
+    band: str = "alpha"  # "alpha", "mu", "beta", "theta", "broadband"
+    formula: str = "log_diff"  # "log_diff": ln(Ch2)-ln(Ch1), "norm_diff": (Ch2-Ch1)/(Ch2+Ch1)
+
+    def resolved_bounds(self) -> tuple[float, float]:
+        return {
+            "alpha": (8.0, 13.0),
+            "mu": (8.0, 12.0),
+            "beta": (13.0, 30.0),
+            "theta": (4.0, 8.0),
+            "broadband": (1.0, 45.0),
+        }.get(self.band, (8.0, 13.0))
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "AsymmetryConfig":
+        valid = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        return cls(**valid)
+
+
+# First 16 indices match original NeurofeedbackFeatures stream; 16..21 append conceptual detectors.
 NEURO_FEATURE_CHANNELS: list[tuple[str, str]] = [
     ("eeg_ch1", "uV"),
     ("eeg_ch2", "uV"),
@@ -90,6 +237,12 @@ NEURO_FEATURE_CHANNELS: list[tuple[str, str]] = [
     ("artifact_flag", "flag"),
     ("signal_quality", "0-1"),
     ("neurofeedback_norm", "0-1"),
+    ("band_asymmetry", "ratio"),
+    ("erd_ers_pct", "pct"),
+    ("erp_template_corr", "corr"),
+    ("ssvep_cca_score", "corr"),
+    ("ml_class1_prob", "prob"),
+    ("blink_rate_per_min", "1/min"),
 ]
 
 NEURO_FILTERED_CHANNELS: list[tuple[str, str]] = [
@@ -107,7 +260,14 @@ NEURO_CONTROL_FEATURES: tuple[tuple[str, str], ...] = (
     ("alpha_beta_ratio", "Alpha / Beta Ratio"),
     ("theta_beta_ratio", "Theta / Beta Ratio"),
     ("engagement_idx", "Engagement: Beta / (Alpha + Theta)"),
+    ("band_asymmetry", "Hemispheric Asymmetry (Configured Band)"),
     ("alpha_asymmetry", "Frontal Alpha Asymmetry (ln Ch2 - ln Ch1)"),
+    ("erd_desync_strength", "ERD Desynchronization Strength (Mu/Band Drop)"),
+    ("erd_ers_pct", "ERD / ERS Change (% vs Baseline)"),
+    ("erp_template_corr", "ERP Template Correlation (r)"),
+    ("ssvep_cca_target", "SSVEP CCA Correlation (Target Freq)"),
+    ("ssvep_cca_diff", "SSVEP CCA Target Margin (Target - Best Other)"),
+    ("ml_class1_prob", "ML / Neural Net Class-1 Probability"),
     ("alpha_abs", "Absolute Alpha Power (uV^2)"),
     ("beta_abs", "Absolute Beta Power (uV^2)"),
     ("peak_alpha_hz", "Peak Alpha Frequency (Hz)"),
@@ -123,7 +283,7 @@ def _default_control_weights() -> dict[str, float]:
         "alpha_beta_ratio": 0.0,
         "theta_beta_ratio": 0.0,
         "engagement_idx": 0.0,
-        "alpha_asymmetry": 0.0,
+        "band_asymmetry": 0.0,
     }
 
 
@@ -237,57 +397,76 @@ class NeuroControlConfig:
 
 @dataclass
 class NeuroPipelineConfig:
-    """Configuration for 2-channel EEG preprocessing, rolling PSD, artifact gating, and LSL."""
+    """Configuration for 2-channel EEG preprocessing, conceptual detectors, & LSL."""
 
     display_window_s: float = 15.0
     psd_window_s: float = 2.0
     history_window_s: float = 60.0
 
-    # OpenBCI GUI streams can already carry filtered/notched EEG; when True, skip heavy
-    # default bandpass+notch stack unless user explicitly adds/enables stages in Advanced.
     input_already_preprocessed: bool = True
     remove_dc_offset: bool = True
     notch_50hz: bool = False
-    channel_combine_mode: str = "mean"  # "mean", "ch1", "ch2"
+    channel_combine_mode: str = "mean"
 
+    # Legacy alias kept synchronized with blink config for backwards compatibility
     artifact_ptp_uv: float = 150.0
     artifact_emg_ratio: float = 0.45
     hold_control_on_artifact: bool = True
 
     calibration_duration_s: float = 15.0
+    ml_model_type: str = "shrinkage_lda"  # "shrinkage_lda", "riemannian_mdm", "eegnet"
+    ml_window_s: float = 1.5
+
     eeg_filters: list[CausalFilterSpec] = field(
         default_factory=lambda: default_eeg_filters(1.0, 45.0, include_notch=False)
     )
     control: NeuroControlConfig = field(default_factory=NeuroControlConfig)
+    blink: BlinkDetectorConfig = field(default_factory=BlinkDetectorConfig)
+    asymmetry: AsymmetryConfig = field(default_factory=AsymmetryConfig)
+    erd: ERDERSConfig = field(default_factory=ERDERSConfig)
+    erp: ERPTemplateConfig = field(default_factory=ERPTemplateConfig)
+    ssvep: SSVEPCCAConfig = field(default_factory=SSVEPCCAConfig)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["eeg_filters"] = [f.to_dict() for f in self.eeg_filters]
         d["control"] = self.control.to_dict()
+        d["blink"] = self.blink.to_dict()
+        d["asymmetry"] = self.asymmetry.to_dict()
+        d["erd"] = self.erd.to_dict()
+        d["erp"] = self.erp.to_dict()
+        d["ssvep"] = self.ssvep.to_dict()
         return d
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "NeuroPipelineConfig":
-        valid = {
-            k: v
-            for k, v in data.items()
-            if k in cls.__dataclass_fields__ and k not in {"eeg_filters", "control"}
-        }
+        sub_keys = {"eeg_filters", "control", "blink", "asymmetry", "erd", "erp", "ssvep"}
+        valid = {k: v for k, v in data.items() if k in cls.__dataclass_fields__ and k not in sub_keys}
         cfg = cls(**valid)
-        if "eeg_filters" in data and isinstance(data["eeg_filters"], list):
+        if isinstance(data.get("eeg_filters"), list):
             cfg.eeg_filters = [CausalFilterSpec.from_dict(item) for item in data["eeg_filters"]]
         else:
             cfg.eeg_filters = default_eeg_filters(1.0, 45.0, include_notch=cfg.notch_50hz)
-        if "control" in data and isinstance(data["control"], dict):
+        if isinstance(data.get("control"), dict):
             cfg.control = NeuroControlConfig.from_dict(data["control"])
+        if isinstance(data.get("blink"), dict):
+            cfg.blink = BlinkDetectorConfig.from_dict(data["blink"])
+        if isinstance(data.get("asymmetry"), dict):
+            cfg.asymmetry = AsymmetryConfig.from_dict(data["asymmetry"])
+        if isinstance(data.get("erd"), dict):
+            cfg.erd = ERDERSConfig.from_dict(data["erd"])
+        if isinstance(data.get("erp"), dict):
+            cfg.erp = ERPTemplateConfig.from_dict(data["erp"])
+        if isinstance(data.get("ssvep"), dict):
+            cfg.ssvep = SSVEPCCAConfig.from_dict(data["ssvep"])
         return cfg
 
 
 @dataclass
 class NeuroArtifactEvent:
-    """Event emitted when blink/EMG/rail artifact enters or clears."""
+    """Event emitted when blink/EMG/ERP trigger fires or clears."""
 
-    kind: str  # "ARTIFACT_BLINK", "ARTIFACT_EMG", "SIGNAL_RECOVERED"
+    kind: str  # "ARTIFACT_BLINK", "ARTIFACT_EMG", "ERP_MATCH", "SIGNAL_RECOVERED"
     time_s: float
     lsl_time: float
     channel: str
@@ -298,7 +477,7 @@ class NeuroArtifactEvent:
 
 @dataclass
 class NeuroSnapshot:
-    """Latest processed 2-channel EEG spectral & neurofeedback state."""
+    """Latest processed 2-channel EEG spectral, conceptual detector, & control state."""
 
     eeg_ch1: float = 0.0
     eeg_ch2: float = 0.0
@@ -316,11 +495,27 @@ class NeuroSnapshot:
     artifact_flag: float = 0.0
     signal_quality: float = 1.0
     neurofeedback_norm: float = 0.0
+
+    # Conceptual detector fields
+    band_asymmetry: float = 0.0
+    erd_ers_pct: float = 0.0
+    erd_desync_strength: float = 0.0
+    erp_template_corr: float = 0.0
+    ssvep_cca_target: float = 0.0
+    ssvep_cca_diff: float = 0.0
+    ssvep_cca_max: float = 0.0
+    ssvep_winner_hz: float = 0.0
+    ml_class1_prob: float = 0.5
+    blink_count: int = 0
+    blink_rate_per_min: float = 0.0
+    last_blink_corr: float = 0.0
+    last_blink_dur_ms: float = 0.0
+
     alpha_abs: float = 0.0
     beta_abs: float = 0.0
 
     def to_feature_list(self) -> list[float]:
-        """Exact 16-element vector matching `NEURO_FEATURE_CHANNELS`."""
+        """Exact 22-element vector matching `NEURO_FEATURE_CHANNELS`."""
         return [
             float(self.eeg_ch1),
             float(self.eeg_ch2),
@@ -338,4 +533,10 @@ class NeuroSnapshot:
             float(self.artifact_flag),
             float(self.signal_quality),
             float(self.neurofeedback_norm),
+            float(self.band_asymmetry),
+            float(self.erd_ers_pct),
+            float(self.erp_template_corr),
+            float(self.ssvep_cca_target),
+            float(self.ml_class1_prob),
+            float(self.blink_rate_per_min),
         ]

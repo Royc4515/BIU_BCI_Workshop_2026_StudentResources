@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
 import sys
@@ -25,6 +26,7 @@ from PyQt6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QProgressBar,
@@ -32,18 +34,22 @@ from PyQt6.QtWidgets import (
     QScrollArea,
     QSpinBox,
     QSplitter,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from .detectors_conceptual import CANONICAL_ERP_PRESETS
 from .dsp_eeg import default_realtime_filter_params
 from .engine import NeurofeedbackEngine
+from .erp_template_dialog import ERPTemplateDialog
 from .lsl_io import LSLInputSource, SyntheticEEGSource, discover_eeg_lsl_streams
 from .models import (
     NEURO_CONTROL_FEATURES,
     REALTIME_FILTER_DISPLAY_NAMES,
     REALTIME_FILTER_TYPES,
     CausalFilterSpec,
+    ERPTemplateConfig,
     NeuroPipelineConfig,
     default_eeg_filters,
 )
@@ -227,7 +233,7 @@ class RealtimeFilterCard(QFrame):
 
 
 class NeurofeedbackWindow(QMainWindow):
-    """Real-time 2-channel EEG viewer, PSD/band analyzer, & LSL neurofeedback broadcaster."""
+    """Real-time 2-channel EEG studio with conceptual detectors, editable ERPs, ML/NN, & blink lab."""
 
     def __init__(
         self,
@@ -238,7 +244,7 @@ class NeurofeedbackWindow(QMainWindow):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("BCI Workshop — Real-Time 2-Channel Neurofeedback Studio")
-        self.resize(1380, 880)
+        self.resize(1420, 900)
 
         self._engine = NeurofeedbackEngine(NeuroPipelineConfig())
         self._discovered_streams: list[dict[str, Any]] = []
@@ -254,6 +260,7 @@ class NeurofeedbackWindow(QMainWindow):
         self._follow_live_x: bool = True
         self._view_span_x: float = float(self.cfg.display_window_s)
         self._ctrl_weight_spins: dict[str, QDoubleSpinBox] = {}
+        self._erp_dialog: ERPTemplateDialog | None = None
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._on_ui_tick)
@@ -261,7 +268,7 @@ class NeurofeedbackWindow(QMainWindow):
         self._build_ui(show_signals=show_signals, show_features=show_features)
         self._apply_theme_styles()
         self._refresh_streams(initial=True)
-        self._sync_control_ui_from_cfg()
+        self._sync_all_ui_from_cfg()
         self._rebuild_filter_cards()
         self._on_vis_toggled()
 
@@ -351,24 +358,20 @@ class NeurofeedbackWindow(QMainWindow):
 
         self.cb_show_signals = QCheckBox("Show Signals")
         self.cb_show_signals.setChecked(bool(show_signals))
-        self.cb_show_signals.setToolTip("Show live EEG Ch1 & Ch2 waveform plots.")
         self.cb_show_signals.toggled.connect(self._on_vis_toggled)
         row2.addWidget(self.cb_show_signals)
 
         self.cb_show_features = QCheckBox("Show Features")
         self.cb_show_features.setChecked(bool(show_features))
-        self.cb_show_features.setToolTip("Show Live PSD & Band Power / Control history plots (right-side KPIs stay live).")
         self.cb_show_features.toggled.connect(self._on_vis_toggled)
         row2.addWidget(self.cb_show_features)
 
         self.cb_advanced = QCheckBox("Advanced Filters")
         self.cb_advanced.setChecked(False)
-        self.cb_advanced.setToolTip("Show causal EEG filter stack (used when Input Preprocessed is OFF).")
         self.cb_advanced.toggled.connect(self._on_advanced_toggled)
         row2.addWidget(self.cb_advanced)
 
         self.home_btn = QPushButton("Return to Home")
-        self.home_btn.setToolTip("Resume following live time and reset plot Y-scales to Adaptive.")
         self.home_btn.clicked.connect(self.return_to_home)
         row2.addWidget(self.home_btn)
         row2.addStretch(1)
@@ -387,14 +390,13 @@ class NeurofeedbackWindow(QMainWindow):
 
         self.graphs_paused_lbl = QLabel(
             "Both Signal & Feature graph visualization are OFF.\n"
-            "Real-time spectral DSP and LSL broadcasting continue in the background."
+            "Real-time spectral DSP, conceptual detectors, & LSL broadcasting continue in the background."
         )
         self.graphs_paused_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.graphs_paused_lbl.setWordWrap(True)
         self.graphs_paused_lbl.setVisible(False)
         left_lay.addWidget(self.graphs_paused_lbl, 1)
 
-        # Signal Waveform Plot (Ch1 + Ch2)
         self.eeg_ctrl_bar, self.eeg_ymode_combo, self.eeg_ymin_spin, self.eeg_ymax_spin = (
             self._build_yscale_strip("EEG Waveform Y-Scale:", "eeg", -150.0, 150.0)
         )
@@ -405,15 +407,23 @@ class NeurofeedbackWindow(QMainWindow):
         self.eeg_vb.x_panned.connect(self._on_x_panned)
         self.eeg_vb.y_manual_changed.connect(lambda lo, hi: self._on_y_manual_changed("eeg", lo, hi))
         self.eeg_plot = pg.PlotWidget(background="w", viewBox=self.eeg_vb)
-        self.eeg_plot.setTitle("2-Channel EEG Waveforms (Ch1 = Blue, Ch2 = Green)", color="#1f2937")
+        self.eeg_plot.setTitle("2-Channel EEG Waveforms (Ch1=Blue, Ch2=Green, Blink=Amber, ERP=Purple)", color="#1f2937")
         self.eeg_plot.showGrid(x=True, y=True, alpha=0.2)
         self.eeg_plot.setLabel("left", "Amplitude (uV)")
         self.eeg_plot.setLabel("bottom", "Time (s)")
         self.ch1_curve = self.eeg_plot.plot(pen=pg.mkPen("#1d4ed8", width=1.4), name="Ch1")
         self.ch2_curve = self.eeg_plot.plot(pen=pg.mkPen("#059669", width=1.4), name="Ch2")
+        self.blink_scatter = pg.ScatterPlotItem(
+            symbol="t", size=11, brush=pg.mkBrush("#d97706"), pen=pg.mkPen("#111827")
+        )
+        self.erp_scatter = pg.ScatterPlotItem(
+            symbol="d", size=10, brush=pg.mkBrush("#7c3aed"), pen=pg.mkPen("#111827")
+        )
+        self.eeg_plot.addItem(self.blink_scatter)
+        self.eeg_plot.addItem(self.erp_scatter)
         left_lay.addWidget(self.eeg_plot, 1)
 
-        # Feature Plots Row: PSD (Left) + Band Power / Control History (Right)
+        # Feature Plots Row: PSD + History
         self.feat_plots_w = QWidget()
         feat_lay = QHBoxLayout(self.feat_plots_w)
         feat_lay.setContentsMargins(0, 0, 0, 0)
@@ -468,48 +478,66 @@ class NeurofeedbackWindow(QMainWindow):
         left_lay.addWidget(self.feat_plots_w, 1)
         splitter.addWidget(self.left_w)
 
-        # Right Scrollable Panel
+        # Right Scrollable Control Panel
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setMinimumWidth(360)
-        scroll.setMaximumWidth(470)
+        scroll.setMinimumWidth(400)
+        scroll.setMaximumWidth(520)
         right_w = QWidget()
         right_lay = QVBoxLayout(right_w)
         right_lay.setContentsMargins(6, 0, 6, 6)
-        right_lay.setSpacing(10)
+        right_lay.setSpacing(8)
         scroll.setWidget(right_w)
 
-        # KPI Summary (Always Visible)
-        self.kpi_box = QGroupBox("Live Neurofeedback Metrics")
+        # --- KPI Summary ---
+        self.kpi_box = QGroupBox("Live EEG & Detector Readouts")
         kpi_grid = QGridLayout(self.kpi_box)
+        kpi_grid.setVerticalSpacing(4)
         self.lbl_alpha = self._kpi_label("-- %")
         self.lbl_beta = self._kpi_label("-- %")
         self.lbl_theta = self._kpi_label("-- %")
         self.lbl_engage = self._kpi_label("--")
-        self.lbl_ab_ratio = self._kpi_label("--")
-        self.lbl_peak_hz = self._kpi_label("-- Hz")
+        self.lbl_asym = self._kpi_label("--")
+        self.lbl_erd = self._kpi_label("-- %")
+        self.lbl_erp = self._kpi_label("--")
+        self.lbl_cca = self._kpi_label("--")
+        self.lbl_ml_kpi = self._kpi_label("0.50")
+        self.lbl_blink_kpi = self._kpi_label("0 /min")
         self.lbl_quality = self._kpi_label("READY")
 
-        kpi_grid.addWidget(QLabel("Alpha (8–13 Hz):"), 0, 0)
+        kpi_grid.addWidget(QLabel("Alpha:"), 0, 0)
         kpi_grid.addWidget(self.lbl_alpha, 0, 1)
-        kpi_grid.addWidget(QLabel("Beta (13–30 Hz):"), 1, 0)
-        kpi_grid.addWidget(self.lbl_beta, 1, 1)
-        kpi_grid.addWidget(QLabel("Theta (4–8 Hz):"), 2, 0)
-        kpi_grid.addWidget(self.lbl_theta, 2, 1)
-        kpi_grid.addWidget(QLabel("Engagement B/(A+T):"), 3, 0)
-        kpi_grid.addWidget(self.lbl_engage, 3, 1)
-        kpi_grid.addWidget(QLabel("Alpha / Beta:"), 4, 0)
-        kpi_grid.addWidget(self.lbl_ab_ratio, 4, 1)
-        kpi_grid.addWidget(QLabel("Peak Alpha Freq:"), 5, 0)
-        kpi_grid.addWidget(self.lbl_peak_hz, 5, 1)
-        kpi_grid.addWidget(QLabel("Signal Gate:"), 6, 0)
-        kpi_grid.addWidget(self.lbl_quality, 6, 1)
+        kpi_grid.addWidget(QLabel("Beta:"), 0, 2)
+        kpi_grid.addWidget(self.lbl_beta, 0, 3)
+
+        kpi_grid.addWidget(QLabel("Theta:"), 1, 0)
+        kpi_grid.addWidget(self.lbl_theta, 1, 1)
+        kpi_grid.addWidget(QLabel("Engagement:"), 1, 2)
+        kpi_grid.addWidget(self.lbl_engage, 1, 3)
+
+        kpi_grid.addWidget(QLabel("Asymmetry:"), 2, 0)
+        kpi_grid.addWidget(self.lbl_asym, 2, 1)
+        kpi_grid.addWidget(QLabel("ERD/ERS:"), 2, 2)
+        kpi_grid.addWidget(self.lbl_erd, 2, 3)
+
+        kpi_grid.addWidget(QLabel("ERP r:"), 3, 0)
+        kpi_grid.addWidget(self.lbl_erp, 3, 1)
+        kpi_grid.addWidget(QLabel("SSVEP CCA:"), 3, 2)
+        kpi_grid.addWidget(self.lbl_cca, 3, 3)
+
+        kpi_grid.addWidget(QLabel("ML P(C1):"), 4, 0)
+        kpi_grid.addWidget(self.lbl_ml_kpi, 4, 1)
+        kpi_grid.addWidget(QLabel("Blinks:"), 4, 2)
+        kpi_grid.addWidget(self.lbl_blink_kpi, 4, 3)
+
+        kpi_grid.addWidget(QLabel("Signal Gate:"), 5, 0)
+        kpi_grid.addWidget(self.lbl_quality, 5, 1, 1, 3)
         right_lay.addWidget(self.kpi_box)
 
-        # Normalized Neurofeedback Control Output [0-1]
+        # --- Normalized Neurofeedback Control Output [0-1] ---
         self.ctrl_box = QGroupBox("Neurofeedback Control Output [0–1]")
         ctrl_lay = QVBoxLayout(self.ctrl_box)
-        ctrl_lay.setSpacing(6)
+        ctrl_lay.setSpacing(5)
 
         val_row = QHBoxLayout()
         self.ctrl_bar = QProgressBar()
@@ -522,7 +550,7 @@ class NeurofeedbackWindow(QMainWindow):
         ctrl_lay.addLayout(val_row)
 
         ctrl_form = QFormLayout()
-        ctrl_form.setSpacing(5)
+        ctrl_form.setSpacing(4)
         self.ctrl_source_combo = QComboBox()
         for key, label in NEURO_CONTROL_FEATURES:
             self.ctrl_source_combo.addItem(label, key)
@@ -549,27 +577,27 @@ class NeurofeedbackWindow(QMainWindow):
         self.ctrl_norm_combo.currentIndexChanged.connect(self._on_control_cfg_changed)
         ctrl_form.addRow("Normalize:", self.ctrl_norm_combo)
 
+        rng_row = QHBoxLayout()
         self.ctrl_min_spin = self._dspin(self.cfg.control.manual_min, -1e6, 1e6, 0.05, 3)
         self.ctrl_min_spin.valueChanged.connect(self._on_control_cfg_changed)
-        ctrl_form.addRow("Range Min:", self.ctrl_min_spin)
-
         self.ctrl_max_spin = self._dspin(self.cfg.control.manual_max, -1e6, 1e6, 0.05, 3)
         self.ctrl_max_spin.valueChanged.connect(self._on_control_cfg_changed)
-        ctrl_form.addRow("Range Max:", self.ctrl_max_spin)
+        rng_row.addWidget(QLabel("Min:"))
+        rng_row.addWidget(self.ctrl_min_spin)
+        rng_row.addWidget(QLabel("Max:"))
+        rng_row.addWidget(self.ctrl_max_spin)
+        ctrl_form.addRow("Bounds:", rng_row)
 
-        self.cb_ctrl_invert = QCheckBox("Invert (1 - value)")
+        opt_row = QHBoxLayout()
+        self.cb_ctrl_invert = QCheckBox("Invert (1-v)")
         self.cb_ctrl_invert.setChecked(self.cfg.control.invert)
         self.cb_ctrl_invert.toggled.connect(self._on_control_cfg_changed)
-        ctrl_form.addRow(self.cb_ctrl_invert)
-
         self.spin_ctrl_smooth = self._dspin(self.cfg.control.smoothing, 0.0, 0.95, 0.05, 2)
         self.spin_ctrl_smooth.valueChanged.connect(self._on_control_cfg_changed)
-        ctrl_form.addRow("Smoothing (EMA):", self.spin_ctrl_smooth)
-
-        self.cb_hold_art = QCheckBox("Freeze Control on Blink/EMG Artifact")
-        self.cb_hold_art.setChecked(self.cfg.hold_control_on_artifact)
-        self.cb_hold_art.toggled.connect(self._on_cfg_changed)
-        ctrl_form.addRow(self.cb_hold_art)
+        opt_row.addWidget(self.cb_ctrl_invert)
+        opt_row.addWidget(QLabel("EMA:"))
+        opt_row.addWidget(self.spin_ctrl_smooth)
+        ctrl_form.addRow("Response:", opt_row)
 
         self.lbl_cal_status = QLabel("Uncalibrated (using manual bounds)")
         self.lbl_cal_status.setWordWrap(True)
@@ -578,59 +606,49 @@ class NeurofeedbackWindow(QMainWindow):
         ctrl_lay.addLayout(ctrl_form)
         right_lay.addWidget(self.ctrl_box)
 
-        # EEG & OpenBCI GUI Pipeline Settings
-        cfg_box = QGroupBox("EEG & OpenBCI GUI Settings")
-        form = QFormLayout(cfg_box)
+        # --- 4-Tab Configuration Panel ---
+        self.settings_tabs = QTabWidget()
+
+        # TAB 1: EEG & Filters
+        tab_eeg = QWidget()
+        t1_lay = QVBoxLayout(tab_eeg)
+        t1_form = QFormLayout()
 
         self.cb_preprocessed = QCheckBox("Input already preprocessed (OpenBCI GUI)")
         self.cb_preprocessed.setChecked(self.cfg.input_already_preprocessed)
-        self.cb_preprocessed.setToolTip(
-            "Keep ON when OpenBCI GUI already applies 1-50 Hz bandpass/notch before LSL; turn OFF for raw TimeSeriesRaw."
-        )
         self.cb_preprocessed.toggled.connect(self._on_filter_cfg_changed)
-        form.addRow(self.cb_preprocessed)
+        t1_form.addRow(self.cb_preprocessed)
 
         self.cb_remove_dc = QCheckBox("Remove Slow DC Drift (0.35 Hz HP)")
         self.cb_remove_dc.setChecked(self.cfg.remove_dc_offset)
         self.cb_remove_dc.toggled.connect(self._on_cfg_changed)
-        form.addRow(self.cb_remove_dc)
+        t1_form.addRow(self.cb_remove_dc)
 
         self.cb_notch = QCheckBox("50 Hz Mains Notch (Raw Mode)")
         self.cb_notch.setChecked(self.cfg.notch_50hz)
         self.cb_notch.setEnabled(not self.cfg.input_already_preprocessed)
         self.cb_notch.toggled.connect(self._on_filter_cfg_changed)
-        form.addRow(self.cb_notch)
+        t1_form.addRow(self.cb_notch)
 
         self.combine_combo = QComboBox()
         self.combine_combo.addItem("Mean PSD (Ch1 + Ch2) / 2", "mean")
         self.combine_combo.addItem("Channel 1 Only", "ch1")
         self.combine_combo.addItem("Channel 2 Only", "ch2")
         self.combine_combo.currentIndexChanged.connect(self._on_cfg_changed)
-        form.addRow("Combine Electrodes:", self.combine_combo)
+        t1_form.addRow("Combine Electrodes:", self.combine_combo)
 
         self.spin_psd_win = self._dspin(self.cfg.psd_window_s, 1.0, 10.0, 0.5, 1)
         self.spin_psd_win.valueChanged.connect(self._on_cfg_changed)
-        form.addRow("PSD Window (s):", self.spin_psd_win)
+        t1_form.addRow("PSD / CCA Win (s):", self.spin_psd_win)
 
         self.spin_disp_win = self._dspin(self.cfg.display_window_s, 4.0, 60.0, 1.0, 1)
         self.spin_disp_win.valueChanged.connect(self._on_cfg_changed)
-        form.addRow("Waveform Window (s):", self.spin_disp_win)
+        t1_form.addRow("Waveform Window (s):", self.spin_disp_win)
+        t1_lay.addLayout(t1_form)
 
-        self.spin_art_ptp = self._dspin(self.cfg.artifact_ptp_uv, 20.0, 2000.0, 10.0, 0)
-        self.spin_art_ptp.valueChanged.connect(self._on_cfg_changed)
-        form.addRow("Blink Limit (uV ptp):", self.spin_art_ptp)
-
-        self.spin_art_emg = self._dspin(self.cfg.artifact_emg_ratio, 0.1, 2.0, 0.05, 2)
-        self.spin_art_emg.valueChanged.connect(self._on_cfg_changed)
-        form.addRow("EMG Ratio Limit:", self.spin_art_emg)
-
-        right_lay.addWidget(cfg_box)
-
-        # Advanced Filter Stack (hidden unless cb_advanced checked)
         self.adv_filter_box = QGroupBox("Advanced EEG Causal Filters (Raw Mode)")
         adv_lay = QVBoxLayout(self.adv_filter_box)
         adv_lay.setSpacing(6)
-
         add_row = QHBoxLayout()
         self.adv_add_type_combo = QComboBox()
         for ftype in REALTIME_FILTER_TYPES:
@@ -643,17 +661,260 @@ class NeurofeedbackWindow(QMainWindow):
         add_row.addWidget(self.adv_add_btn)
         add_row.addWidget(self.adv_reset_btn)
         adv_lay.addLayout(add_row)
-
         self._filter_cards_container = QWidget()
         self._filter_cards_lay = QVBoxLayout(self._filter_cards_container)
         self._filter_cards_lay.setContentsMargins(0, 0, 0, 0)
         self._filter_cards_lay.setSpacing(6)
         adv_lay.addWidget(self._filter_cards_container)
-
         self.adv_filter_box.setVisible(False)
-        right_lay.addWidget(self.adv_filter_box)
+        t1_lay.addWidget(self.adv_filter_box)
+        t1_lay.addStretch(1)
+        self.settings_tabs.addTab(tab_eeg, "EEG & Filters")
 
-        right_lay.addStretch(1)
+        # TAB 2: Conceptual Detectors (Asymmetry, ERD/ERS, ERP Templates, SSVEP CCA)
+        tab_det = QWidget()
+        t2_lay = QVBoxLayout(tab_det)
+        t2_lay.setSpacing(8)
+
+        asym_box = QGroupBox("1. Hemispheric Asymmetry (Ch1 vs Ch2)")
+        af = QFormLayout(asym_box)
+        self.asym_band_combo = QComboBox()
+        for k, lbl in (("alpha", "Alpha (8–13 Hz)"), ("mu", "Mu (8–12 Hz)"), ("beta", "Beta (13–30 Hz)"), ("theta", "Theta (4–8 Hz)"), ("broadband", "Broadband (1–45 Hz)")):
+            self.asym_band_combo.addItem(lbl, k)
+        self.asym_band_combo.currentIndexChanged.connect(self._on_asym_cfg_changed)
+        af.addRow("Band:", self.asym_band_combo)
+        self.asym_formula_combo = QComboBox()
+        self.asym_formula_combo.addItem("Log Ratio: ln(P_Ch2) - ln(P_Ch1)", "log_diff")
+        self.asym_formula_combo.addItem("Normalized: (Ch2 - Ch1)/(Ch2 + Ch1)", "norm_diff")
+        self.asym_formula_combo.currentIndexChanged.connect(self._on_asym_cfg_changed)
+        af.addRow("Formula:", self.asym_formula_combo)
+        t2_lay.addWidget(asym_box)
+
+        erd_box = QGroupBox("2. ERD / ERS (Event-Related Desynchronization)")
+        ef = QFormLayout(erd_box)
+        self.erd_band_combo = QComboBox()
+        for k, lbl in (("mu", "Mu (8–12 Hz)"), ("alpha", "Alpha (8–13 Hz)"), ("smr", "SMR (12–15 Hz)"), ("beta", "Beta (13–30 Hz)"), ("theta", "Theta (4–8 Hz)"), ("custom", "Custom Band")):
+            self.erd_band_combo.addItem(lbl, k)
+        self.erd_band_combo.currentIndexChanged.connect(self._on_erd_cfg_changed)
+        ef.addRow("Band:", self.erd_band_combo)
+        erd_cust_row = QHBoxLayout()
+        self.erd_lo_spin = self._dspin(8.0, 0.5, 60.0, 0.5, 1)
+        self.erd_hi_spin = self._dspin(12.0, 1.0, 80.0, 0.5, 1)
+        self.erd_lo_spin.valueChanged.connect(self._on_erd_cfg_changed)
+        self.erd_hi_spin.valueChanged.connect(self._on_erd_cfg_changed)
+        erd_cust_row.addWidget(QLabel("Lo:"))
+        erd_cust_row.addWidget(self.erd_lo_spin)
+        erd_cust_row.addWidget(QLabel("Hi:"))
+        erd_cust_row.addWidget(self.erd_hi_spin)
+        ef.addRow("Custom Hz:", erd_cust_row)
+        self.btn_erd_base = QPushButton("Capture Resting Baseline Now")
+        self.btn_erd_base.clicked.connect(self._on_capture_erd_baseline)
+        self.lbl_erd_base = QLabel("Baseline: unset (run Calibrate or Capture)")
+        ef.addRow(self.btn_erd_base)
+        ef.addRow(self.lbl_erd_base)
+        t2_lay.addWidget(erd_box)
+
+        erp_box = QGroupBox("3. Adaptive ERP / Waveform Template Matcher")
+        pf = QFormLayout(erp_box)
+        erp_row = QHBoxLayout()
+        self.erp_preset_combo = QComboBox()
+        for name in CANONICAL_ERP_PRESETS:
+            self.erp_preset_combo.addItem(name, name)
+        self.erp_preset_combo.addItem("Custom Vector", "Custom Vector")
+        self.erp_preset_combo.currentIndexChanged.connect(self._on_erp_inline_changed)
+        self.btn_erp_edit = QPushButton("Edit / Custom Vector...")
+        self.btn_erp_edit.clicked.connect(self._open_erp_dialog)
+        erp_row.addWidget(self.erp_preset_combo, 1)
+        erp_row.addWidget(self.btn_erp_edit)
+        pf.addRow("Template:", erp_row)
+
+        self.spin_erp_prior = self._dspin(self.cfg.erp.prior_weight, 0.0, 1.0, 0.05, 2)
+        self.spin_erp_prior.valueChanged.connect(self._on_erp_inline_changed)
+        pf.addRow("Bayesian Prior Weight:", self.spin_erp_prior)
+
+        erp_opt = QHBoxLayout()
+        self.cb_erp_online = QCheckBox("Online EMA Anneal")
+        self.cb_erp_online.setChecked(self.cfg.erp.online_adapt)
+        self.cb_erp_online.toggled.connect(self._on_erp_inline_changed)
+        self.btn_erp_reset = QPushButton("Reset Prior")
+        self.btn_erp_reset.clicked.connect(self._on_erp_reset_prior)
+        erp_opt.addWidget(self.cb_erp_online)
+        erp_opt.addWidget(self.btn_erp_reset)
+        pf.addRow(erp_opt)
+        t2_lay.addWidget(erp_box)
+
+        cca_box = QGroupBox("4. Calibration-Free SSVEP CCA")
+        cf = QFormLayout(cca_box)
+        self.ssvep_freqs_edit = QLineEdit("10, 12, 15")
+        self.ssvep_freqs_edit.editingFinished.connect(self._on_ssvep_cfg_changed)
+        cf.addRow("Stim Freqs (Hz):", self.ssvep_freqs_edit)
+        cca_row = QHBoxLayout()
+        self.ssvep_target_spin = self._dspin(self.cfg.ssvep.target_freq_hz, 1.0, 50.0, 1.0, 1)
+        self.ssvep_target_spin.valueChanged.connect(self._on_ssvep_cfg_changed)
+        self.ssvep_harm_spin = QSpinBox()
+        self.ssvep_harm_spin.setRange(1, 5)
+        self.ssvep_harm_spin.setValue(int(self.cfg.ssvep.n_harmonics))
+        self.ssvep_harm_spin.valueChanged.connect(self._on_ssvep_cfg_changed)
+        cca_row.addWidget(QLabel("Target:"))
+        cca_row.addWidget(self.ssvep_target_spin)
+        cca_row.addWidget(QLabel("Harm:"))
+        cca_row.addWidget(self.ssvep_harm_spin)
+        cf.addRow("Target & Harmonics:", cca_row)
+        t2_lay.addWidget(cca_box)
+        t2_lay.addStretch(1)
+        self.settings_tabs.addTab(tab_det, "Detectors")
+
+        # TAB 3: Supervised ML / Neural Net Classifier (Shrinkage LDA / Riemannian MDM / Compact EEGNet)
+        tab_ml = QWidget()
+        t3_lay = QVBoxLayout(tab_ml)
+        t3_lay.setSpacing(8)
+
+        ml_box = QGroupBox("Online 2-Class Classifier & Neural Net")
+        mf = QVBoxLayout(ml_box)
+        m_row = QHBoxLayout()
+        m_row.addWidget(QLabel("Model:"))
+        self.ml_model_combo = QComboBox()
+        self.ml_model_combo.addItem("Shrinkage LDA (16 Spectral+Asym)", "shrinkage_lda")
+        self.ml_model_combo.addItem("Riemannian MDM (2x2 SPD Cov)", "riemannian_mdm")
+        self.ml_model_combo.addItem("Compact EEGNet (PyTorch CPU)", "eegnet")
+        self.ml_model_combo.currentIndexChanged.connect(self._on_ml_model_changed)
+        m_row.addWidget(self.ml_model_combo, 1)
+        mf.addLayout(m_row)
+
+        tr_row1 = QHBoxLayout()
+        self.btn_add_c0 = QPushButton("+ Add Class 0 Trial")
+        self.btn_add_c0.clicked.connect(lambda: self._on_add_ml_trial(0))
+        self.btn_add_c1 = QPushButton("+ Add Class 1 Trial")
+        self.btn_add_c1.clicked.connect(lambda: self._on_add_ml_trial(1))
+        tr_row1.addWidget(self.btn_add_c0)
+        tr_row1.addWidget(self.btn_add_c1)
+        mf.addLayout(tr_row1)
+
+        tr_row2 = QHBoxLayout()
+        self.btn_ml_train = QPushButton("Train & Cross-Validate")
+        self.btn_ml_train.clicked.connect(self._on_train_ml)
+        self.btn_ml_clear = QPushButton("Clear Trials")
+        self.btn_ml_clear.clicked.connect(self._on_clear_ml)
+        tr_row2.addWidget(self.btn_ml_train, 2)
+        tr_row2.addWidget(self.btn_ml_clear, 1)
+        mf.addLayout(tr_row2)
+
+        tr_row3 = QHBoxLayout()
+        self.btn_ml_save = QPushButton("Save Weights...")
+        self.btn_ml_save.clicked.connect(self._on_save_ml_weights)
+        self.btn_ml_load = QPushButton("Load Weights...")
+        self.btn_ml_load.clicked.connect(self._on_load_ml_weights)
+        tr_row3.addWidget(self.btn_ml_save)
+        tr_row3.addWidget(self.btn_ml_load)
+        mf.addLayout(tr_row3)
+
+        self.lbl_ml_status = QLabel("Untrained (C0=0, C1=0). Add >=3 trials per class.")
+        self.lbl_ml_status.setWordWrap(True)
+        mf.addWidget(self.lbl_ml_status)
+        t3_lay.addWidget(ml_box)
+
+        eval_box = QGroupBox("New-Trial Generalization Check (Train CV vs Live)")
+        ev_lay = QVBoxLayout(eval_box)
+        ev_btns = QHBoxLayout()
+        self.btn_eval_c0 = QPushButton("Test True=0")
+        self.btn_eval_c0.clicked.connect(lambda: self._on_eval_ml(0))
+        self.btn_eval_c1 = QPushButton("Test True=1")
+        self.btn_eval_c1.clicked.connect(lambda: self._on_eval_ml(1))
+        self.btn_eval_reset = QPushButton("Reset")
+        self.btn_eval_reset.clicked.connect(self._on_reset_ml_eval)
+        ev_btns.addWidget(self.btn_eval_c0)
+        ev_btns.addWidget(self.btn_eval_c1)
+        ev_btns.addWidget(self.btn_eval_reset)
+        ev_lay.addLayout(ev_btns)
+        self.lbl_ml_eval = QLabel("Live New-Trial Accuracy: -- (0/0)")
+        self.lbl_ml_eval.setWordWrap(True)
+        ev_lay.addWidget(self.lbl_ml_eval)
+        t3_lay.addWidget(eval_box)
+        t3_lay.addStretch(1)
+        self.settings_tabs.addTab(tab_ml, "ML / NN")
+
+        # TAB 4: Configurable Eye-Blink & Artifact Gate
+        tab_blink = QWidget()
+        t4_lay = QVBoxLayout(tab_blink)
+        bform = QFormLayout()
+        bform.setVerticalSpacing(4)
+
+        self.cb_blink_enable = QCheckBox("Enable Configurable Blink Detector")
+        self.cb_blink_enable.setChecked(self.cfg.blink.enabled)
+        self.cb_blink_enable.toggled.connect(self._on_blink_cfg_changed)
+        bform.addRow(self.cb_blink_enable)
+
+        bp_row = QHBoxLayout()
+        self.blink_bp_lo_spin = self._dspin(self.cfg.blink.bp_low_hz, 0.1, 10.0, 0.1, 1)
+        self.blink_bp_hi_spin = self._dspin(self.cfg.blink.bp_high_hz, 1.0, 25.0, 0.5, 1)
+        self.blink_bp_lo_spin.valueChanged.connect(self._on_blink_cfg_changed)
+        self.blink_bp_hi_spin.valueChanged.connect(self._on_blink_cfg_changed)
+        bp_row.addWidget(QLabel("Lo:"))
+        bp_row.addWidget(self.blink_bp_lo_spin)
+        bp_row.addWidget(QLabel("Hi:"))
+        bp_row.addWidget(self.blink_bp_hi_spin)
+        bform.addRow("EOG Bandpass (Hz):", bp_row)
+
+        self.blink_amp_spin = self._dspin(self.cfg.blink.amp_threshold_uv, 10.0, 1000.0, 5.0, 0)
+        self.blink_amp_spin.valueChanged.connect(self._on_blink_cfg_changed)
+        bform.addRow("Amplitude Min (uV):", self.blink_amp_spin)
+
+        self.blink_pol_combo = QComboBox()
+        self.blink_pol_combo.addItem("Both (+/-)", "both")
+        self.blink_pol_combo.addItem("Positive Only (+)", "positive")
+        self.blink_pol_combo.addItem("Negative Only (-)", "negative")
+        self.blink_pol_combo.currentIndexChanged.connect(self._on_blink_cfg_changed)
+        bform.addRow("Polarity:", self.blink_pol_combo)
+
+        dur_row = QHBoxLayout()
+        self.blink_min_dur_spin = self._dspin(self.cfg.blink.min_duration_ms, 15.0, 500.0, 10.0, 0)
+        self.blink_max_dur_spin = self._dspin(self.cfg.blink.max_duration_ms, 100.0, 2000.0, 25.0, 0)
+        self.blink_min_dur_spin.valueChanged.connect(self._on_blink_cfg_changed)
+        self.blink_max_dur_spin.valueChanged.connect(self._on_blink_cfg_changed)
+        dur_row.addWidget(QLabel("Min:"))
+        dur_row.addWidget(self.blink_min_dur_spin)
+        dur_row.addWidget(QLabel("Max:"))
+        dur_row.addWidget(self.blink_max_dur_spin)
+        bform.addRow("Duration Range (ms):", dur_row)
+
+        self.blink_slope_spin = self._dspin(self.cfg.blink.min_slope_uv_per_s, 0.0, 5000.0, 20.0, 0)
+        self.blink_slope_spin.valueChanged.connect(self._on_blink_cfg_changed)
+        bform.addRow("Min Slope (uV/s):", self.blink_slope_spin)
+
+        self.blink_corr_spin = self._dspin(self.cfg.blink.template_corr_threshold, 0.0, 0.98, 0.05, 2)
+        self.blink_corr_spin.valueChanged.connect(self._on_blink_cfg_changed)
+        bform.addRow("Template Corr Min:", self.blink_corr_spin)
+
+        tm_row = QHBoxLayout()
+        self.blink_refrac_spin = self._dspin(self.cfg.blink.refractory_ms, 50.0, 2000.0, 25.0, 0)
+        self.blink_hold_spin = self._dspin(self.cfg.blink.hold_pad_ms, 0.0, 2500.0, 50.0, 0)
+        self.blink_refrac_spin.valueChanged.connect(self._on_blink_cfg_changed)
+        self.blink_hold_spin.valueChanged.connect(self._on_blink_cfg_changed)
+        tm_row.addWidget(QLabel("Refrac:"))
+        tm_row.addWidget(self.blink_refrac_spin)
+        tm_row.addWidget(QLabel("Hold:"))
+        tm_row.addWidget(self.blink_hold_spin)
+        bform.addRow("Refractory / Hold (ms):", tm_row)
+
+        self.blink_emg_spin = self._dspin(self.cfg.blink.emg_ratio_threshold, 0.1, 2.0, 0.05, 2)
+        self.blink_emg_spin.valueChanged.connect(self._on_blink_cfg_changed)
+        bform.addRow("EMG Ratio Limit:", self.blink_emg_spin)
+
+        self.blink_action_combo = QComboBox()
+        self.blink_action_combo.addItem("Freeze Control Value", "freeze")
+        self.blink_action_combo.addItem("Zero Control Value (0.0)", "zero")
+        self.blink_action_combo.addItem("Flag Only (No Gate)", "flag_only")
+        self.blink_action_combo.currentIndexChanged.connect(self._on_blink_cfg_changed)
+        bform.addRow("Gate Action:", self.blink_action_combo)
+
+        t4_lay.addLayout(bform)
+        self.lbl_blink_stats = QLabel("Blinks: 0 (0.0 /min) | Last dur: -- ms, r=--")
+        self.lbl_blink_stats.setWordWrap(True)
+        t4_lay.addWidget(self.lbl_blink_stats)
+        t4_lay.addStretch(1)
+        self.settings_tabs.addTab(tab_blink, "Blink & Artifacts")
+
+        right_lay.addWidget(self.settings_tabs, 1)
         splitter.addWidget(scroll)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 1)
@@ -693,10 +954,10 @@ class NeurofeedbackWindow(QMainWindow):
         self.graphs_paused_lbl.setStyleSheet(
             f"color: {muted_fg}; background-color: {paused_bg}; border: 1px dashed {paused_border}; border-radius: 6px; padding: 24px; font-size: 13px;"
         )
-        self.lbl_alpha.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {c_alpha};")
-        self.lbl_beta.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {c_beta};")
-        self.lbl_theta.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {c_theta};")
-        self.lbl_ctrl_val.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {c_ok};")
+        self.lbl_alpha.setStyleSheet(f"font-size: 14px; font-weight: 700; color: {c_alpha};")
+        self.lbl_beta.setStyleSheet(f"font-size: 14px; font-weight: 700; color: {c_beta};")
+        self.lbl_theta.setStyleSheet(f"font-size: 14px; font-weight: 700; color: {c_theta};")
+        self.lbl_ctrl_val.setStyleSheet(f"font-size: 15px; font-weight: 700; color: {c_ok};")
         for card in self._filter_cards.values():
             card.apply_theme(dark)
 
@@ -708,7 +969,7 @@ class NeurofeedbackWindow(QMainWindow):
     @staticmethod
     def _kpi_label(text: str) -> QLabel:
         lbl = QLabel(text)
-        lbl.setStyleSheet("font-size: 16px; font-weight: 700;")
+        lbl.setStyleSheet("font-size: 14px; font-weight: 700;")
         return lbl
 
     @staticmethod
@@ -841,7 +1102,6 @@ class NeurofeedbackWindow(QMainWindow):
             self.eeg_vb._programmatic = False
 
     def return_to_home(self) -> None:
-        """Resume following live time and reset EEG & History Y-scales to Adaptive."""
         self._follow_live_x = True
         self._view_span_x = float(self.cfg.display_window_s)
         for target in ("eeg", "hist"):
@@ -923,6 +1183,8 @@ class NeurofeedbackWindow(QMainWindow):
 
         self.eeg_ctrl_bar.setVisible(show_sig)
         self.eeg_plot.setVisible(show_sig)
+        self.blink_scatter.setVisible(show_sig and show_feat)
+        self.erp_scatter.setVisible(show_sig and show_feat)
         self.feat_plots_w.setVisible(show_feat)
         self.graphs_paused_lbl.setVisible(not (show_sig or show_feat))
 
@@ -1011,13 +1273,168 @@ class NeurofeedbackWindow(QMainWindow):
         cfg.remove_dc_offset = self.cb_remove_dc.isChecked()
         cfg.channel_combine_mode = str(self.combine_combo.currentData() or "mean")
         cfg.psd_window_s = float(self.spin_psd_win.value())
+        cfg.ssvep.window_s = cfg.psd_window_s
         cfg.display_window_s = float(self.spin_disp_win.value())
         if self._follow_live_x:
             self._view_span_x = cfg.display_window_s
-        cfg.artifact_ptp_uv = float(self.spin_art_ptp.value())
-        cfg.artifact_emg_ratio = float(self.spin_art_emg.value())
-        cfg.hold_control_on_artifact = self.cb_hold_art.isChecked()
         self._engine.update_config(cfg, rebuild_filters=False)
+
+    # --- Conceptual Detector Handlers ---
+    def _on_asym_cfg_changed(self) -> None:
+        self.cfg.asymmetry.band = str(self.asym_band_combo.currentData() or "alpha")
+        self.cfg.asymmetry.formula = str(self.asym_formula_combo.currentData() or "log_diff")
+        self._engine.update_asymmetry_config(self.cfg.asymmetry)
+
+    def _on_erd_cfg_changed(self) -> None:
+        band = str(self.erd_band_combo.currentData() or "mu")
+        self.cfg.erd.band_preset = band
+        self.cfg.erd.low_hz = float(self.erd_lo_spin.value())
+        self.cfg.erd.high_hz = float(self.erd_hi_spin.value())
+        is_cust = band == "custom"
+        self.erd_lo_spin.setEnabled(is_cust)
+        self.erd_hi_spin.setEnabled(is_cust)
+        self._engine.update_erd_config(self.cfg.erd)
+
+    def _on_capture_erd_baseline(self) -> None:
+        pw = self._engine.capture_erd_baseline()
+        self.lbl_erd_base.setText(f"Baseline captured: {pw:.2f} uV^2")
+
+    def _on_erp_inline_changed(self) -> None:
+        name = str(self.erp_preset_combo.currentData() or "P300")
+        self.cfg.erp.preset_name = name
+        if name in CANONICAL_ERP_PRESETS:
+            self.cfg.erp.window_ms = float(CANONICAL_ERP_PRESETS[name]["window_ms"])
+        self.cfg.erp.prior_weight = float(self.spin_erp_prior.value())
+        self.cfg.erp.online_adapt = self.cb_erp_online.isChecked()
+        self._engine.update_erp_config(self.cfg.erp, preserve_adapted=False)
+
+    def _on_erp_reset_prior(self) -> None:
+        self._engine.reset_erp_to_prior()
+        self.status_lbl.setText("Active ERP template reset to prior.")
+
+    def _apply_erp_from_dialog(self, new_cfg: ERPTemplateConfig) -> None:
+        self._engine.update_erp_config(copy.deepcopy(new_cfg), preserve_adapted=False)
+        widgets = (self.erp_preset_combo, self.spin_erp_prior, self.cb_erp_online)
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            idx = self.erp_preset_combo.findData(new_cfg.preset_name)
+            if idx >= 0:
+                self.erp_preset_combo.setCurrentIndex(idx)
+            self.spin_erp_prior.setValue(new_cfg.prior_weight)
+            self.cb_erp_online.setChecked(new_cfg.online_adapt)
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+
+    def _open_erp_dialog(self) -> ERPTemplateDialog:
+        dlg = ERPTemplateDialog(
+            self.cfg.erp,
+            self._fs,
+            get_adapted_fn=self._engine.get_erp_templates,
+            parent=self,
+        )
+        dlg.config_applied.connect(self._apply_erp_from_dialog)
+        dlg.reset_prior_requested.connect(self._on_erp_reset_prior)
+        self._erp_dialog = dlg
+        dlg.show()
+        return dlg
+
+    def _on_ssvep_cfg_changed(self) -> None:
+        raw_txt = self.ssvep_freqs_edit.text().replace(";", ",")
+        parsed: list[float] = []
+        for tok in raw_txt.split(","):
+            tok = tok.strip()
+            if not tok:
+                continue
+            try:
+                val = float(tok)
+                if 1.0 <= val <= 80.0:
+                    parsed.append(val)
+            except ValueError:
+                pass
+        if parsed:
+            self.cfg.ssvep.stim_freqs_hz = parsed
+        self.cfg.ssvep.target_freq_hz = float(self.ssvep_target_spin.value())
+        self.cfg.ssvep.n_harmonics = int(self.ssvep_harm_spin.value())
+        self._engine.update_ssvep_config(self.cfg.ssvep)
+
+    # --- ML / NN Classifier Handlers ---
+    def _refresh_ml_labels(self) -> None:
+        st = self._engine.get_ml_status()
+        self.lbl_ml_status.setText(st["status_msg"])
+        ev_tot = st["eval_total"]
+        ev_acc = st["eval_accuracy"]
+        cv_str = f"{100 * st['cv_accuracy']:.1f}%" if st["cv_accuracy"] is not None else "--"
+        ev_str = f"{100 * ev_acc:.1f}% ({st['eval_correct']}/{ev_tot})" if ev_acc is not None else "-- (0/0)"
+        self.lbl_ml_eval.setText(f"Train CV: {cv_str}  |  Live New-Trial: {ev_str}")
+
+    def _on_ml_model_changed(self) -> None:
+        self._engine.set_ml_model_type(str(self.ml_model_combo.currentData() or "shrinkage_lda"))
+        self._refresh_ml_labels()
+
+    def _on_add_ml_trial(self, label: int) -> None:
+        n0, n1 = self._engine.add_ml_trial(label)
+        self.lbl_ml_status.setText(f"Captured trials: C0={n0}, C1={n1}. Click Train when >=3 each.")
+
+    def _on_train_ml(self) -> None:
+        try:
+            self._engine.train_ml_classifier()
+        except Exception as exc:
+            QMessageBox.warning(self, "Classifier Training", str(exc))
+        self._refresh_ml_labels()
+
+    def _on_clear_ml(self) -> None:
+        self._engine.clear_ml_trials()
+        self._refresh_ml_labels()
+
+    def _on_eval_ml(self, true_label: int) -> None:
+        self._engine.record_ml_eval(true_label)
+        self._refresh_ml_labels()
+
+    def _on_reset_ml_eval(self) -> None:
+        self._engine.reset_ml_eval()
+        self._refresh_ml_labels()
+
+    def _on_save_ml_weights(self) -> None:
+        chosen, _ = QFileDialog.getSaveFileName(self, "Save Classifier Weights", str(self._last_dir / "eeg_classifier.json"), "JSON (*.json)")
+        if not chosen:
+            return
+        try:
+            out = self._engine.save_ml_weights(Path(chosen))
+            self._last_dir = out.parent
+        except Exception as exc:
+            QMessageBox.warning(self, "Save Weights", str(exc))
+
+    def _on_load_ml_weights(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(self, "Load Classifier Weights", str(self._last_dir), "JSON (*.json)")
+        if not chosen:
+            return
+        st = self._engine.load_ml_weights(Path(chosen))
+        idx = self.ml_model_combo.findData(st["model_type"])
+        if idx >= 0:
+            self.ml_model_combo.blockSignals(True)
+            self.ml_model_combo.setCurrentIndex(idx)
+            self.ml_model_combo.blockSignals(False)
+        self._refresh_ml_labels()
+
+    # --- Blink Detector Handlers ---
+    def _on_blink_cfg_changed(self) -> None:
+        b = self.cfg.blink
+        b.enabled = self.cb_blink_enable.isChecked()
+        b.bp_low_hz = float(self.blink_bp_lo_spin.value())
+        b.bp_high_hz = max(b.bp_low_hz + 0.5, float(self.blink_bp_hi_spin.value()))
+        b.amp_threshold_uv = float(self.blink_amp_spin.value())
+        b.polarity = str(self.blink_pol_combo.currentData() or "both")
+        b.min_duration_ms = float(self.blink_min_dur_spin.value())
+        b.max_duration_ms = max(b.min_duration_ms + 20.0, float(self.blink_max_dur_spin.value()))
+        b.min_slope_uv_per_s = float(self.blink_slope_spin.value())
+        b.template_corr_threshold = float(self.blink_corr_spin.value())
+        b.refractory_ms = float(self.blink_refrac_spin.value())
+        b.hold_pad_ms = float(self.blink_hold_spin.value())
+        b.emg_ratio_threshold = float(self.blink_emg_spin.value())
+        b.action = str(self.blink_action_combo.currentData() or "freeze")
+        self._engine.update_blink_config(b)
 
     def _sync_control_ui_from_cfg(self) -> None:
         ctrl = self.cfg.control
@@ -1052,6 +1469,73 @@ class NeurofeedbackWindow(QMainWindow):
                 self.ctrl_max_spin.setValue(ctrl.manual_max)
             self.cb_ctrl_invert.setChecked(bool(ctrl.invert))
             self.spin_ctrl_smooth.setValue(float(ctrl.smoothing))
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+
+    def _sync_all_ui_from_cfg(self) -> None:
+        self._sync_control_ui_from_cfg()
+        b = self.cfg.blink
+        widgets: tuple[Any, ...] = (
+            self.cb_preprocessed, self.cb_remove_dc, self.cb_notch, self.combine_combo,
+            self.spin_psd_win, self.spin_disp_win,
+            self.asym_band_combo, self.asym_formula_combo,
+            self.erd_band_combo, self.erd_lo_spin, self.erd_hi_spin,
+            self.erp_preset_combo, self.spin_erp_prior, self.cb_erp_online,
+            self.ssvep_freqs_edit, self.ssvep_target_spin, self.ssvep_harm_spin,
+            self.ml_model_combo,
+            self.cb_blink_enable, self.blink_bp_lo_spin, self.blink_bp_hi_spin,
+            self.blink_amp_spin, self.blink_pol_combo, self.blink_min_dur_spin,
+            self.blink_max_dur_spin, self.blink_slope_spin, self.blink_corr_spin,
+            self.blink_refrac_spin, self.blink_hold_spin, self.blink_emg_spin,
+            self.blink_action_combo,
+        )
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            self.cb_preprocessed.setChecked(self.cfg.input_already_preprocessed)
+            self.cb_remove_dc.setChecked(self.cfg.remove_dc_offset)
+            self.cb_notch.setChecked(self.cfg.notch_50hz)
+            self.cb_notch.setEnabled(not self.cfg.input_already_preprocessed)
+            for cb, val in (
+                (self.combine_combo, self.cfg.channel_combine_mode),
+                (self.asym_band_combo, self.cfg.asymmetry.band),
+                (self.asym_formula_combo, self.cfg.asymmetry.formula),
+                (self.erd_band_combo, self.cfg.erd.band_preset),
+                (self.erp_preset_combo, self.cfg.erp.preset_name),
+                (self.ml_model_combo, self.cfg.ml_model_type),
+                (self.blink_pol_combo, b.polarity),
+                (self.blink_action_combo, b.action),
+            ):
+                idx = cb.findData(val)
+                if idx >= 0:
+                    cb.setCurrentIndex(idx)
+
+            self.spin_psd_win.setValue(self.cfg.psd_window_s)
+            self.spin_disp_win.setValue(self.cfg.display_window_s)
+            self.erd_lo_spin.setValue(self.cfg.erd.low_hz)
+            self.erd_hi_spin.setValue(self.cfg.erd.high_hz)
+            self.erd_lo_spin.setEnabled(self.cfg.erd.band_preset == "custom")
+            self.erd_hi_spin.setEnabled(self.cfg.erd.band_preset == "custom")
+            if self.cfg.erd.baseline_power:
+                self.lbl_erd_base.setText(f"Baseline: {self.cfg.erd.baseline_power:.2f} uV^2")
+            self.spin_erp_prior.setValue(self.cfg.erp.prior_weight)
+            self.cb_erp_online.setChecked(self.cfg.erp.online_adapt)
+            self.ssvep_freqs_edit.setText(", ".join(f"{x:g}" for x in self.cfg.ssvep.stim_freqs_hz))
+            self.ssvep_target_spin.setValue(self.cfg.ssvep.target_freq_hz)
+            self.ssvep_harm_spin.setValue(int(self.cfg.ssvep.n_harmonics))
+
+            self.cb_blink_enable.setChecked(b.enabled)
+            self.blink_bp_lo_spin.setValue(b.bp_low_hz)
+            self.blink_bp_hi_spin.setValue(b.bp_high_hz)
+            self.blink_amp_spin.setValue(b.amp_threshold_uv)
+            self.blink_min_dur_spin.setValue(b.min_duration_ms)
+            self.blink_max_dur_spin.setValue(b.max_duration_ms)
+            self.blink_slope_spin.setValue(b.min_slope_uv_per_s)
+            self.blink_corr_spin.setValue(b.template_corr_threshold)
+            self.blink_refrac_spin.setValue(b.refractory_ms)
+            self.blink_hold_spin.setValue(b.hold_pad_ms)
+            self.blink_emg_spin.setValue(b.emg_ratio_threshold)
         finally:
             for w in widgets:
                 w.blockSignals(False)
@@ -1299,7 +1783,7 @@ class NeurofeedbackWindow(QMainWindow):
 
         if cal_ver != self._last_cal_version:
             self._last_cal_version = cal_ver
-            self._sync_control_ui_from_cfg()
+            self._sync_all_ui_from_cfg()
             if cal_summary:
                 self.lbl_cal_status.setText(cal_summary)
                 self.status_lbl.setText(f"Calibration complete: {cal_summary}")
@@ -1314,6 +1798,16 @@ class NeurofeedbackWindow(QMainWindow):
                 self.ch2_curve.setData(gd["t2"], gd["y2"])
                 if self._follow_live_x and gd["t_latest"] > 0:
                     self._apply_live_x_range(gd["t_latest"])
+
+            if show_sig and show_feat:
+                if gd["blinks"]:
+                    self.blink_scatter.setData(x=[p[0] for p in gd["blinks"]], y=[p[1] for p in gd["blinks"]])
+                else:
+                    self.blink_scatter.setData(x=[], y=[])
+                if gd["erp_matches"]:
+                    self.erp_scatter.setData(x=[p[0] for p in gd["erp_matches"]], y=[p[1] for p in gd["erp_matches"]])
+                else:
+                    self.erp_scatter.setData(x=[], y=[])
 
             if show_feat and len(gd["psd_f"]) > 0:
                 pf = gd["psd_f"]
@@ -1338,21 +1832,29 @@ class NeurofeedbackWindow(QMainWindow):
                     self.hist_theta_curve.setData(ht, gd["hist_theta"])
                     self.hist_ctrl_curve.setData(ht, gd["hist_ctrl"])
 
-        # Right-panel KPIs stay live even if graphs are hidden
+        # Right-panel KPIs always stay live
         self.lbl_alpha.setText(f"{100.0 * s.alpha_rel:4.1f} %")
         self.lbl_beta.setText(f"{100.0 * s.beta_rel:4.1f} %")
         self.lbl_theta.setText(f"{100.0 * s.theta_rel:4.1f} %")
         self.lbl_engage.setText(f"{s.engagement_idx:.2f}")
-        self.lbl_ab_ratio.setText(f"{s.alpha_beta_ratio:.2f}")
-        self.lbl_peak_hz.setText(f"{s.peak_alpha_hz:.1f} Hz")
+        self.lbl_asym.setText(f"{s.band_asymmetry:+.2f}")
+        self.lbl_erd.setText(f"{s.erd_ers_pct:+.1f} %" if self.cfg.erd.baseline_power else "-- %")
+        self.lbl_erp.setText(f"{s.erp_template_corr:+.2f}")
+        self.lbl_cca.setText(f"{s.ssvep_cca_target:.2f} ({s.ssvep_winner_hz:g}Hz)")
+        self.lbl_ml_kpi.setText(f"{s.ml_class1_prob:.2f}")
+        self.lbl_blink_kpi.setText(f"{s.blink_count} ({s.blink_rate_per_min:.1f}/m)")
+        self.lbl_blink_stats.setText(
+            f"Blinks: {s.blink_count} ({s.blink_rate_per_min:.1f} /min) | "
+            f"Last dur: {s.last_blink_dur_ms:.0f} ms, r={s.last_blink_corr:.2f}"
+        )
 
         if s.artifact_flag > 0.5:
             kind = last_ev.kind if last_ev is not None else "ARTIFACT"
             self.lbl_quality.setText(f"{kind} ({int(round(100 * s.signal_quality))}%)")
-            self.lbl_quality.setStyleSheet("font-size: 14px; font-weight: 700; color: #dc2626;")
+            self.lbl_quality.setStyleSheet("font-size: 13px; font-weight: 700; color: #dc2626;")
         else:
             self.lbl_quality.setText(f"CLEAN ({int(round(100 * s.signal_quality))}%)")
-            self.lbl_quality.setStyleSheet("font-size: 14px; font-weight: 700; color: #059669;")
+            self.lbl_quality.setStyleSheet("font-size: 13px; font-weight: 700; color: #059669;")
 
         self.ctrl_bar.setValue(int(round(max(0.0, min(1.0, s.neurofeedback_norm)) * 1000)))
         self.lbl_ctrl_val.setText(f"{s.neurofeedback_norm:.2f}")
@@ -1363,40 +1865,11 @@ class NeurofeedbackWindow(QMainWindow):
         return self._engine.save_calibration(Path(path))
 
     def load_calibration_from_path(self, path: Path) -> None:
-        cfg = self._engine.load_calibration(Path(path))
-        widgets: tuple[Any, ...] = (
-            self.cb_preprocessed,
-            self.cb_remove_dc,
-            self.cb_notch,
-            self.combine_combo,
-            self.spin_psd_win,
-            self.spin_disp_win,
-            self.spin_art_ptp,
-            self.spin_art_emg,
-            self.cb_hold_art,
-        )
-        for w in widgets:
-            w.blockSignals(True)
-        try:
-            self.cb_preprocessed.setChecked(cfg.input_already_preprocessed)
-            self.cb_remove_dc.setChecked(cfg.remove_dc_offset)
-            self.cb_notch.setChecked(cfg.notch_50hz)
-            self.cb_notch.setEnabled(not cfg.input_already_preprocessed)
-            c_idx = self.combine_combo.findData(cfg.channel_combine_mode)
-            if c_idx >= 0:
-                self.combine_combo.setCurrentIndex(c_idx)
-            self.spin_psd_win.setValue(cfg.psd_window_s)
-            self.spin_disp_win.setValue(cfg.display_window_s)
-            self.spin_art_ptp.setValue(cfg.artifact_ptp_uv)
-            self.spin_art_emg.setValue(cfg.artifact_emg_ratio)
-            self.cb_hold_art.setChecked(cfg.hold_control_on_artifact)
-        finally:
-            for w in widgets:
-                w.blockSignals(False)
+        self._engine.load_calibration(Path(path))
         self._last_cal_version = self._engine.calibration_version
-        self._sync_control_ui_from_cfg()
+        self._sync_all_ui_from_cfg()
         self._rebuild_filter_cards()
-        self.lbl_cal_status.setText("Loaded saved neurofeedback calibration.")
+        self.lbl_cal_status.setText("Loaded saved neurofeedback config & calibration.")
 
     def _on_save_cal_clicked(self) -> None:
         chosen, _ = QFileDialog.getSaveFileName(self, "Save Neurofeedback Calibration", str(self._last_dir / "neurofeedback_cal.json"), "JSON (*.json)")
@@ -1415,5 +1888,7 @@ class NeurofeedbackWindow(QMainWindow):
         self.status_lbl.setText(f"Loaded calibration from {Path(chosen).name}")
 
     def closeEvent(self, event: Any) -> None:
+        if self._erp_dialog is not None:
+            self._erp_dialog.close()
         self.stop_stream()
         super().closeEvent(event)
