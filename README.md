@@ -6,3 +6,4 @@ Student knowledge base and code repository for the **BCI Workshop 2026**.
 * 🇮🇱 **עברית (Hebrew Docs)**: [`he/`](he/index.md)
 * 🇬🇧 **English Docs**: [`i18n/en/`](i18n/en/docusaurus-plugin-content-docs/current/index.md)
 * 💻 **Code & Scripts**: [`Scripts/`](Scripts/)
+* 🧠 **MindPilot — BCI Control Hub** (Ganglion / Arduino / Studios → servo, stepper, LSL, game): [`Scripts/mind_pilot/`](Scripts/mind_pilot/README.md) — run `python Scripts/mind_pilot.py`
