@@ -1,0 +1,21 @@
+---
+sidebar_label: "Mu-Suppression Exercise (Motor Imagery)"
+sidebar_position: 2
+draft: false
+---
+import GitHubCodeViewer from '@site/src/components/GitHubCodeViewer';
+
+# Day 4 Exercise: Mu-Suppression Analysis (Motor Imagery — BNCI Dataset 2b)
+
+In this exercise you will analyze real **Motor Imagery EEG data (Left Hand vs. Right Hand)** recorded from electrodes **C3** (left motor cortex) and **C4** (right motor cortex), using the dataset in [`Prerecorded_Data/02_BNCI_Dataset_2b_Motor_Imagery/`](https://github.com/urikorisky/BIU_BCI_Workshop_2026_StudentResources/tree/main/Prerecorded_Data/02_BNCI_Dataset_2b_Motor_Imagery):
+
+1. Load the session CSVs and slice clean 7-second trials (`fs = 250 Hz`).
+2. Visualize **Mu-band (8–13 Hz)** power over time (Time Domain).
+3. Plot Time-Frequency Spectrograms (**4–35 Hz**).
+4. Build a simple accumulating single-trial classifier.
+
+:::tip Data Folder Path (`DATA_DIR`)
+Make sure you have `Prerecorded_Data/02_BNCI_Dataset_2b_Motor_Imagery` downloaded locally, and update `DATA_DIR` at the top of the script to point to that folder on your machine.
+:::
+
+<GitHubCodeViewer path="Prerecorded_Data/02_BNCI_Dataset_2b_Motor_Imagery/b01t_motor_imagery_exercise_student.py" defaultOpen={true} />

@@ -1,0 +1,21 @@
+---
+sidebar_label: "תרגיל דיכוי גל Mu (Motor Imagery)"
+sidebar_position: 2
+draft: false
+---
+import GitHubCodeViewer from '@site/src/components/GitHubCodeViewer';
+
+# תרגיל יום 4: ניתוח דיכוי גל Mu (דמיון תנועה — BNCI Dataset 2b)
+
+בתרגיל זה תנתחו נתוני EEG אמיתיים של **דמיון תנועה (Motor Imagery — יד שמאל מול יד ימין)** מהאלקטרודות **C3** (קורטקס מוטורי שמאלי) ו-**C4** (קורטקס מוטורי ימני), מתוך מאגר הנתונים [`Prerecorded_Data/02_BNCI_Dataset_2b_Motor_Imagery/`](https://github.com/urikorisky/BIU_BCI_Workshop_2026_StudentResources/tree/main/Prerecorded_Data/02_BNCI_Dataset_2b_Motor_Imagery):
+
+1. טעינת קובצי ה-CSV וחיתוך ניסויים נקיים באורך 7 שניות (`fs = 250 Hz`).
+2. ויזואליזציה של עוצמת רצועת **Mu (8–13 Hz)** לאורך זמן (Time Domain).
+3. הצגת ספקטרוגרמות זמן-תדר (**4–35 Hz**).
+4. בניית מסווג פשוט לצבירת החלטה בניסוי בודד (Single-Trial Classifier).
+
+:::tip שימו לב לנתיב הנתונים (`DATA_DIR`)
+ודאו שתיקיית `Prerecorded_Data/02_BNCI_Dataset_2b_Motor_Imagery` ירדה למחשב שלכם, ועדכנו את המשתנה `DATA_DIR` בתחילת הסקריפט כך שיצביע לתיקייה זו אצלכם.
+:::
+
+<GitHubCodeViewer path="Prerecorded_Data/02_BNCI_Dataset_2b_Motor_Imagery/b01t_motor_imagery_exercise_student.py" defaultOpen={true} />
