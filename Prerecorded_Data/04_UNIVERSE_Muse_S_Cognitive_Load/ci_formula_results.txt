@@ -1,0 +1,25 @@
+EMG-gate rejection (z>2.5) by condition: {'arithmetix_hard': 0.19, 'n_back_easy': 0.08, 'n_back_hard': 0.13, 'relaxation_video': 0.01, 'stroop_easy': 0.11, 'stroop_hard': 0.18, 'sudoku_hard': 0.09}
+
+[1] Components are redundant: within-participant r between z-components (median over participant-sessions)
+{'f1~f2': 0.83, 'f2~f3': 0.97, 'f1~f3': 0.68, 'CI~f2': 0.97}
+
+[2] CI (spec formula) participant-level median z per condition (vs own relaxation):
+{'arithmetix_hard': -0.47, 'n_back_easy': 0.36, 'n_back_hard': 0.23, 'relaxation_video': 0.04, 'stroop_easy': 0.36, 'stroop_hard': 0.51, 'sudoku_hard': -0.07}
+   n_back_hard - n_back_easy: median -0.05, 10/24 up, Wilcoxon p=0.989
+   stroop_hard - stroop_easy: median +0.09, 14/24 up, Wilcoxon p=0.36
+   n_back_hard - relaxation_video: median +0.07, 17/24 up, Wilcoxon p=0.218
+   stroop_hard - relaxation_video: median +0.37, 18/24 up, Wilcoxon p=0.0126
+   arithmetix_hard - relaxation_video: median -0.52, 7/24 up, Wilcoxon p=0.002
+
+[3] Does CI track muscle? within participant-session window-level Spearman r(CI, 70-110 Hz) and r(CI, 30-45 Hz), all task windows:
+   r(CI, HF 70-110): median +0.39  IQR [+0.25, +0.50]
+   r(CI, EMG 30-45): median +0.39  IQR [+0.28, +0.50]
+
+[4] Calibration transfer: calibrate on Lab1, test on Lab2 (different day). AUC n_back_hard vs n_back_easy in Lab2.
+   CI_fixed               median AUC 0.51  IQR [0.34-0.64]  >0.6 in 7/21  <0.4 in 6/21
+   LR_rest_vs_nback2      median AUC 0.60  IQR [0.53-0.69]  >0.6 in 10/20  <0.4 in 2/20
+   LR_nback1_vs_nback2    median AUC 0.55  IQR [0.48-0.64]  >0.6 in 7/19  <0.4 in 3/19
+
+[5] Spec difficulty presets: thresholds = 25/50/75th pct of CI during a Lab1 FOCUS block (n_back_hard).
+    Fraction of Lab2 time above the Lab1 median-threshold, per condition (median over participants):
+    {'relaxation_video': 0.46, 'n_back_easy': 0.62, 'n_back_hard': 0.45, 'stroop_hard': 0.63} (n=21)

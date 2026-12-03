@@ -78,3 +78,36 @@ That is a 3× difference for "rest" on the same electrode sites.
 - Gate on high-frequency muscle power (70–110 Hz, *before* the 1–45 Hz band-pass) and show it to the user. Otherwise users can raise "focus" by tensing the forehead.
 - On this data, the most defensible weak marker of working-memory load is **relative theta** (N-back).
 - For a real focus detector, train **per user** with behavioural labels such as reaction time and errors, rather than relying on a generic band-ratio index.
+
+## Testing the tug-of-war focus formula (CI) and its calibration
+`ci_formula_extract.py` and `ci_formula_evaluate.py` test the Composite Index from the Focus Tug-of-War spec on all 24 participants:
+`CI = 0.45·z(log β/α) + 0.35·z(log β/(α+θ)) + 0.20·z(−log θ/β)`, with β = 13–25 Hz and each term z-scored against the participant's own REST.
+Full output is in `ci_formula_results.txt`.
+
+**1. The three components are close to the same measure.**
+- Median within-session correlations: r(f2, f3) = 0.97 and r(CI, Pope) = 0.97.
+- In practice, CI is the Pope index alone.
+
+**2. CI does not separate load.**
+
+| contrast | participants with CI higher in the harder condition |
+|---|---|
+| N-back hard vs easy | 10/24 |
+| Stroop hard vs easy | 14/24 |
+
+- Against rest, CI goes **up** in Stroop and **down** in arithmetic. It follows the task type, not focus.
+
+**3. CI still tracks muscle activity after the relative EMG gate (z > 2.5).**
+Within a session, its correlation with 70–110 Hz and with 30–45 Hz power is r ≈ 0.39 for both.
+
+**4. Calibration does not transfer across days.**
+- With a threshold at the median CI of a FOCUS block in session 1, session 2 spends 45 % of N-back-hard time above it, versus 46 % of rest time.
+- Calibrate on session 1, test N-back hard vs easy on session 2 (median AUC per participant):
+
+| model | median AUC |
+|---|---|
+| fixed CI | 0.51 (chance) |
+| per-user L2 logistic on z(β13–20, α, θ) per channel, trained REST vs FOCUS | 0.60 (> 0.6 in 10/20 participants) |
+| same model, trained easy vs hard | 0.55 |
+
+→ Calibrate **every session**, learn per-user weights instead of fixed ones, and accept the model only when it passes a held-out-block check.
